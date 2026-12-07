@@ -44,6 +44,7 @@ export interface CoolSpotRequest {
   request_id: string;
   city: string;
   user_email: string;
+  submitter_user_id?: string;
   suggested_name: string;
   message: string;
   lat: number;

@@ -3,7 +3,8 @@
 Routes:
   GET    /cool-spots                         public
   POST   /cool-spots                         admin (legacy alias)
-  POST   /cool-spots/requests                public nomination
+  GET    /cool-spots/requests                authenticated user's own nominations
+  POST   /cool-spots/requests                authenticated nomination
   GET    /admin/cool-spots                   admin
   POST   /admin/cool-spots                   admin
   GET    /admin/cool-spots/requests          admin
@@ -116,6 +117,12 @@ def lambda_handler(event, context):
         if method == "GET" and path == "/cool-spots":
             query = event.get("queryStringParameters") or {}
             return response(200, service.list_spots(query.get("city", "indore")), event, allowed_origins)
+
+        if method == "GET" and path == "/cool-spots/requests":
+            identity = get_verified_identity(event)
+            if not identity or identity.get("role") not in {"user", "admin"}:
+                return response(401, {"error": "Authentication required"}, event, allowed_origins)
+            return response(200, service.list_user_requests(identity), event, allowed_origins)
 
         if method == "POST" and path == "/cool-spots/requests":
             identity = get_verified_identity(event)

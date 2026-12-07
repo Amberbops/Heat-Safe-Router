@@ -39,4 +39,5 @@ def get_auth_config() -> dict[str, str | int | list[str]]:
         "smtp_user": os.environ.get("SMTP_USER", "").strip(),
         "smtp_password_parameter": os.environ.get("SMTP_PASSWORD_PARAMETER", "").strip(),
         "otp_require_for_amazon": os.environ.get("OTP_REQUIRE_FOR_AMAZON", "false").strip().lower() == "true",
+        "verify_email_mx": os.environ.get("VERIFY_EMAIL_MX", "true").strip().lower() != "false",
     }

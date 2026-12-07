@@ -52,7 +52,7 @@ export const CoolSpotPortal: FC<CoolSpotPortalProps> = ({
   onRefreshData,
   onFocusSpotOnMap,
 }) => {
-  const { openAuthModal, loginWithAmazon, login } = useAuth();
+  const { openAuthModal, loginWithAmazon, login, user: authUser } = useAuth();
 
   // Login Form State
   const [loginRoleTab, setLoginRoleTab] = useState<'user' | 'admin'>('user');
@@ -69,6 +69,7 @@ export const CoolSpotPortal: FC<CoolSpotPortalProps> = ({
   const [reqLogo, setReqLogo] = useState<CoolSpotLogoId>('tree_canopy');
   const [reqSpotImage, setReqSpotImage] = useState<string>('');
   const [userSubmitSuccess, setUserSubmitSuccess] = useState<string | null>(null);
+  const [userSubmitError, setUserSubmitError] = useState<string | null>(null);
   const [locatingGps, setLocatingGps] = useState(false);
 
   // Admin No-Code Builder State
@@ -138,29 +139,35 @@ export const CoolSpotPortal: FC<CoolSpotPortalProps> = ({
   const handleUserRequestSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!reqName.trim() || !reqMessage.trim()) return;
+    setUserSubmitError(null);
+    setUserSubmitSuccess(null);
 
-    await submitCoolSpotRequest(
-      {
-        city: cityId,
-        user_email: session.email || 'user@heatsafe.in',
-        suggested_name: reqName.trim(),
-        message: reqMessage.trim(),
-        lat: parseFloat(reqLat) || defaultCoords.lat,
-        lon: parseFloat(reqLon) || defaultCoords.lon,
-        suggested_logo: reqLogo,
-        spot_image_url: reqSpotImage,
-      },
-      session.token
-    );
+    try {
+      await submitCoolSpotRequest(
+        {
+          city: cityId,
+          user_email: session.email || authUser?.email || 'user@heatsafe.in',
+          suggested_name: reqName.trim(),
+          message: reqMessage.trim(),
+          lat: parseFloat(reqLat) || defaultCoords.lat,
+          lon: parseFloat(reqLon) || defaultCoords.lon,
+          suggested_logo: reqLogo,
+          spot_image_url: reqSpotImage,
+        },
+        session.token
+      );
 
-    setReqName('');
-    setReqMessage('');
-    setReqSpotImage('');
-    setUserSubmitSuccess(
-      'Your Cool Spot photo, coordinates (Lat/Lon), and message have been forwarded to the Admin Console!'
-    );
-    onRefreshData();
-    setTimeout(() => setUserSubmitSuccess(null), 5000);
+      setReqName('');
+      setReqMessage('');
+      setReqSpotImage('');
+      setUserSubmitSuccess(
+        'Your Cool Spot photo, coordinates (Lat/Lon), and message have been forwarded to the Admin Console!'
+      );
+      onRefreshData();
+      setTimeout(() => setUserSubmitSuccess(null), 5000);
+    } catch (err: any) {
+      setUserSubmitError(err?.message || 'Could not submit your Cool Spot request. Please try again.');
+    }
   };
 
   // Handle Admin No-Code Create / Edit Cool Spot
@@ -699,6 +706,23 @@ export const CoolSpotPortal: FC<CoolSpotPortalProps> = ({
                 </div>
               )}
 
+              {userSubmitError && (
+                <div
+                  style={{
+                    backgroundColor: '#fee2e2',
+                    border: '1px solid #f87171',
+                    color: '#b91c1c',
+                    padding: '0.85rem 1rem',
+                    borderRadius: '0.85rem',
+                    fontSize: '0.84rem',
+                    fontWeight: 600,
+                    marginBottom: '1.25rem',
+                  }}
+                >
+                  {userSubmitError}
+                </div>
+              )}
+
               <form onSubmit={handleUserRequestSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                 <div>
                   <label className="utility-label" style={{ fontSize: '0.68rem', display: 'block', marginBottom: '0.35rem' }}>
@@ -894,12 +918,28 @@ export const CoolSpotPortal: FC<CoolSpotPortalProps> = ({
               </h3>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-                {requests.length === 0 ? (
-                  <p style={{ opacity: 0.75, fontSize: '0.9rem' }}>
-                    You haven't submitted any Cool Spots yet.
-                  </p>
-                ) : (
-                  requests.map((req) => {
+                {(() => {
+                  const currentUid = authUser?.user_id || '';
+                  const currentEmail = (session.email || authUser?.email || '').trim().toLowerCase();
+                  const userOwnedRequests = requests.filter((req) => {
+                    if (req.submitter_user_id && currentUid) {
+                      return req.submitter_user_id === currentUid;
+                    }
+                    return (
+                      Boolean(currentEmail) &&
+                      (req.user_email || '').trim().toLowerCase() === currentEmail
+                    );
+                  });
+
+                  if (userOwnedRequests.length === 0) {
+                    return (
+                      <p style={{ opacity: 0.75, fontSize: '0.9rem' }}>
+                        You haven't submitted any Cool Spots yet.
+                      </p>
+                    );
+                  }
+
+                  return userOwnedRequests.map((req) => {
                     const logo = getLogoMeta(req.suggested_logo);
                     return (
                       <div
@@ -956,8 +996,8 @@ export const CoolSpotPortal: FC<CoolSpotPortalProps> = ({
                         </div>
                       </div>
                     );
-                  })
-                )}
+                  });
+                })()}
               </div>
             </div>
           </div>

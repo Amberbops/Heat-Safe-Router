@@ -135,6 +135,22 @@ class CoolSpotsService:
         requests = self.repository.list_requests()
         return {"requests": requests, "count": len(requests)}
 
+    def list_user_requests(self, identity: dict | None) -> dict:
+        if not identity or identity.get("role") not in {"user", "admin"}:
+            raise ValidationError("Verified user identity is required")
+        uid = str(identity.get("user_id") or "").strip()
+        email = str(identity.get("email") or "").strip().lower()
+        owned = []
+        for item in self.repository.list_requests():
+            item_uid = str(item.get("submitter_user_id") or "").strip()
+            item_email = str(item.get("user_email") or "").strip().lower()
+            if uid and item_uid:
+                if item_uid == uid:
+                    owned.append(item)
+            elif email and item_email and item_email != "anonymous" and item_email == email:
+                owned.append(item)
+        return {"requests": owned, "count": len(owned)}
+
     def review_request(self, request_id: str, body: dict, admin_identity: dict) -> dict:
         request_id = required_text(request_id, "request_id", 128)
         status = str(body.get("status", "")).strip().lower()

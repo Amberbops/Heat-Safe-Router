@@ -148,6 +148,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     localStorage.removeItem(STORAGE_KEY_USER);
     localStorage.removeItem(STORAGE_KEY_TOKENS);
     localStorage.removeItem('heatsafe_aws_auth_session_v1');
+    localStorage.removeItem('heatsafe_aws_spot_requests_v1');
     notifySync();
   };
 

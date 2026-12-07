@@ -1,13 +1,136 @@
-"""Email delivery helper for 6-digit OTP 2FA codes via Amazon SES or SMTP."""
+"""Email validation & delivery helper for 6-digit OTP 2FA codes via Amazon SES or SMTP."""
 from __future__ import annotations
 
+import json
+import re
 import smtplib
+import urllib.parse
+import urllib.request
 from email.message import EmailMessage
 
 import boto3
 from botocore.exceptions import ClientError
 
 from backend.shared.aws.parameter_store import get_parameter_value
+
+_STRICT_EMAIL_RE = re.compile(
+    r"^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@"
+    r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$"
+)
+_GMAIL_DOMAINS = {"gmail.com", "googlemail.com"}
+_GMAIL_BASE_RE = re.compile(r"^[a-z0-9]+(?:\.[a-z0-9]+)*$")
+_TYPO_DOMAIN_SUGGESTIONS = {
+    "gmial.com": "gmail.com",
+    "gmal.com": "gmail.com",
+    "gmai.com": "gmail.com",
+    "gamil.com": "gmail.com",
+    "gnail.com": "gmail.com",
+    "gimail.com": "gmail.com",
+    "gmail.co": "gmail.com",
+    "gmail.con": "gmail.com",
+    "gmail.cm": "gmail.com",
+    "gmail.om": "gmail.com",
+    "googlemail.co": "googlemail.com",
+    "hotmal.com": "hotmail.com",
+    "outlok.com": "outlook.com",
+    "yaho.com": "yahoo.com",
+}
+_DISPOSABLE_OR_DUMMY_DOMAINS = {
+    "example.com",
+    "example.org",
+    "example.net",
+    "test.com",
+    "mailinator.com",
+    "tempmail.com",
+    "guerrillamail.com",
+    "10minutemail.com",
+    "yopmail.com",
+    "trashmail.com",
+    "dispostable.com",
+    "fakeinbox.com",
+    "throwawaymail.com",
+}
+_RESERVED_TLDS = {"invalid", "local", "localhost"}
+_MX_CACHE: dict[str, bool] = {}
+
+
+def _has_deliverable_mx(domain: str) -> bool:
+    if domain in _MX_CACHE:
+        return _MX_CACHE[domain]
+    try:
+        query = urllib.parse.urlencode({"name": domain, "type": "MX"})
+        req = urllib.request.Request(
+            f"https://dns.google/resolve?{query}",
+            headers={"Accept": "application/dns-json"},
+        )
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        status = int(payload.get("Status", -1))
+        if status == 3:  # NXDOMAIN
+            _MX_CACHE[domain] = False
+            return False
+        answers = payload.get("Answer") or []
+        valid_mx = any(
+            int(ans.get("type", 0)) == 15
+            and str(ans.get("data", "")).strip().split()[-1].strip(".") != ""
+            for ans in answers
+        )
+        if valid_mx:
+            _MX_CACHE[domain] = True
+            return True
+        # RFC 5321 fallback: check A record if no explicit MX record exists
+        if status == 0 and not answers:
+            a_query = urllib.parse.urlencode({"name": domain, "type": "A"})
+            a_req = urllib.request.Request(
+                f"https://dns.google/resolve?{a_query}",
+                headers={"Accept": "application/dns-json"},
+            )
+            with urllib.request.urlopen(a_req, timeout=2.0) as a_resp:
+                a_payload = json.loads(a_resp.read().decode("utf-8"))
+            has_a = int(a_payload.get("Status", -1)) == 0 and bool(a_payload.get("Answer"))
+            _MX_CACHE[domain] = has_a
+            return has_a
+        _MX_CACHE[domain] = False
+        return False
+    except Exception:
+        # Fail open on transient DNS lookup network outages after local validation passed.
+        return True
+
+
+def validate_email_address(raw_email: str, *, check_mx: bool = True) -> str:
+    """Validate email syntax, Google Gmail username rules, typo domains, and DNS MX records."""
+    email = str(raw_email or "").strip().lower()
+    if not email or len(email) > 254 or not _STRICT_EMAIL_RE.fullmatch(email):
+        raise ValueError("Please enter a valid email address (for example, name@gmail.com).")
+
+    local, _, domain = email.partition("@")
+    tld = domain.rsplit(".", 1)[-1]
+    if tld in _RESERVED_TLDS or (check_mx and tld == "test"):
+        raise ValueError("Please enter a real email domain; placeholder domains cannot receive codes.")
+    if domain in _TYPO_DOMAIN_SUGGESTIONS:
+        suggestion = _TYPO_DOMAIN_SUGGESTIONS[domain]
+        raise ValueError(f"Invalid email domain '@{domain}'. Did you mean '@{suggestion}'?")
+    if domain in _DISPOSABLE_OR_DUMMY_DOMAINS:
+        raise ValueError("Disposable or test email domains are not allowed. Use a real Gmail/email address.")
+
+    if domain in _GMAIL_DOMAINS:
+        base_user = local.split("+", 1)[0]
+        dotless = base_user.replace(".", "")
+        if (
+            not _GMAIL_BASE_RE.fullmatch(base_user)
+            or len(base_user) < 6
+            or len(base_user) > 30
+            or len(dotless) < 6
+        ):
+            raise ValueError(
+                "Invalid Gmail address. Gmail usernames must be 6–30 characters using only "
+                "letters, numbers, and periods (no underscores or hyphens)."
+            )
+
+    if check_mx and not _has_deliverable_mx(domain):
+        raise ValueError(f"Email domain '@{domain}' cannot receive emails. Please check your email address.")
+
+    return email
 
 
 class OtpDeliveryError(RuntimeError):
@@ -142,6 +265,9 @@ def _send_via_smtp(
                 server.starttls()
                 server.login(smtp_user, smtp_password)
                 server.send_message(msg)
+    except smtplib.SMTPRecipientsRefused as exc:
+        print("Auth SMTP recipients refused")
+        raise OtpDeliveryError("This email address could not receive verification codes.") from exc
     except Exception as exc:
         print(f"Auth SMTP error: {type(exc).__name__}")
         raise OtpDeliveryError("Failed to send verification email via SMTP.") from exc
