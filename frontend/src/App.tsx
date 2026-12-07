@@ -84,7 +84,11 @@ export function App() {
   const [activeMode, setActiveMode] = useState<RecommendationMode>('heat_safe');
   const [activeNav, setActiveNav] = useState<string>('home');
   const [isSystemModalOpen, setIsSystemModalOpen] = useState<boolean>(false);
-  const { session: contextAuthSession, isAuthenticated, isLoading: isAuthLoading } = useAuth();
+  const {
+    session: contextAuthSession,
+    isAuthenticated,
+    isAmazonCallbackPending,
+  } = useAuth();
   const [authSession, setAuthSession] = useState<AuthSession>(() => getSavedSession());
 
   useEffect(() => {
@@ -349,7 +353,7 @@ export function App() {
           </filter>
           <rect width="100%" height="100%" filter="url(#heatsafe-fractal-noise)" />
         </svg>
-        <AuthPage isAuthPending={isAuthLoading} />
+        <AuthPage isAuthPending={isAmazonCallbackPending} />
       </>
     );
   }

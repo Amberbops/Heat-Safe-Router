@@ -439,7 +439,7 @@ def _login(body: dict, repository: AuthRepository, config: dict, secret: str) ->
         )
     if not valid_password:
         raise IncorrectPasswordError(
-            "Wrong password. Please check your password and try again."
+            "Invalid credentials: wrong password. Please check your password and try again."
         )
 
     purpose = "register" if user.get("email_verified") is False else "login"

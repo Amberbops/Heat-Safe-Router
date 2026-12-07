@@ -121,10 +121,17 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
   const [showAmazonHelp, setShowAmazonHelp] = useState(false);
 
   useEffect(() => {
-    setErrorMessage(authError || null);
+    setErrorMessage(null);
     setSuccessMessage(null);
     setShowAmazonHelp(false);
-  }, [authModalTab, authError]);
+  }, [authModalTab]);
+
+  useEffect(() => {
+    if (authError) {
+      setErrorMessage(authError);
+      setSuccessMessage(null);
+    }
+  }, [authError]);
 
   useEffect(() => {
     if (!pendingOtpChallenge) {
@@ -187,12 +194,12 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
       }
     } catch (err: any) {
       const msg = err?.message || 'Authentication failed.';
-      if (msg.includes('Wrong password')) {
-        setErrorMessage('Wrong password. Please check your password and try again.');
+      if (msg.toLowerCase().includes('wrong password')) {
+        setErrorMessage('Invalid credentials: wrong password. Please check your password and try again.');
       } else if (msg.includes('Invalid credentials') || msg.includes('Invalid email')) {
         setErrorMessage(
           authModalTab === 'signin'
-            ? 'No account found with this email, or invalid credentials. Switch to REGISTER above if you are new!'
+            ? 'Invalid credentials: email or password do not match. Switch to REGISTER above if you have not created an account.'
             : msg
         );
       } else {
@@ -885,7 +892,9 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
               style={{
                 paddingLeft: '2.75rem',
                 paddingRight: '2.75rem',
-                ...(errorMessage?.toLowerCase().includes('wrong password')
+                ...(errorMessage &&
+                (errorMessage.toLowerCase().includes('password') ||
+                  errorMessage.toLowerCase().includes('invalid credentials'))
                   ? { borderColor: '#dc2626', boxShadow: '0 0 0 2px rgba(220, 38, 38, 0.18)' }
                   : {}),
               }}
