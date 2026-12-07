@@ -112,14 +112,29 @@ export function App() {
   const refreshCoolSpotData = async () => {
     const spots = await fetchCoolSpots(selectedCity.id);
     setCoolSpots(spots);
-    const reqs = await fetchCoolSpotRequests();
-    setSpotRequests(reqs);
+    const activeRole = contextAuthSession.role || authSession.role;
+    const activeToken = contextAuthSession.token || authSession.token;
+    if (activeRole === 'user' || activeRole === 'admin') {
+      const reqs = await fetchCoolSpotRequests(activeToken, activeRole);
+      setSpotRequests(reqs);
+    } else {
+      setSpotRequests([]);
+    }
   };
 
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated) {
+      setSpotRequests([]);
+      return;
+    }
     refreshCoolSpotData();
-  }, [isAuthenticated, selectedCity.id, authSession.role]);
+  }, [
+    isAuthenticated,
+    selectedCity.id,
+    contextAuthSession.role,
+    contextAuthSession.user?.user_id,
+    contextAuthSession.email,
+  ]);
 
   const activeRequestController = useRef<AbortController | null>(null);
 

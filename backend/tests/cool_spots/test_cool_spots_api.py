@@ -173,6 +173,24 @@ def test_admin_can_list_requests(monkeypatch):
     assert response_body(result)["count"] == 1
 
 
+def test_user_can_list_only_their_own_requests(monkeypatch):
+    repository = setup_api(monkeypatch)
+    repository.requests = [
+        {"request_id": "r-own-uid", "submitter_user_id": USER["user_id"], "user_email": USER["email"], "status": "pending"},
+        {"request_id": "r-other-uid", "submitter_user_id": "other-user-999", "user_email": USER["email"], "status": "approved"},
+        {"request_id": "r-legacy-email", "user_email": USER["email"], "status": "rejected"},
+        {"request_id": "r-other-email", "user_email": "someone@example.com", "status": "pending"},
+    ]
+
+    unauth = lambda_function.lambda_handler(api_event("GET", "/cool-spots/requests"), None)
+    assert unauth["statusCode"] == 401
+
+    res = lambda_function.lambda_handler(api_event("GET", "/cool-spots/requests", authorizer=USER), None)
+    assert res["statusCode"] == 200
+    ids = [item["request_id"] for item in response_body(res)["requests"]]
+    assert ids == ["r-own-uid", "r-legacy-email"]
+
+
 def test_admin_upsert_uses_verified_identity_and_composite_key(monkeypatch):
     repository = setup_api(monkeypatch)
     result = lambda_function.lambda_handler(api_event(

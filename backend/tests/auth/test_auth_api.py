@@ -25,6 +25,7 @@ CONFIG = {
     "otp_max_attempts": 5,
     "otp_sender_email": "sender@example.invalid",
     "otp_require_for_amazon": False,
+    "verify_email_mx": False,
 }
 
 
@@ -423,3 +424,57 @@ def test_otp_lockout_and_admin_role_verification(monkeypatch):
     assert status == 200
     assert verified["user"]["role"] == "admin"
     assert verified["access_token"]
+
+
+def test_invalid_gmails_blocked_before_otp_dispatch(monkeypatch):
+    repository = FakeRepository()
+    sent_otps = []
+    monkeypatch.setattr(auth, "_dependencies", lambda: (CONFIG, repository, SECRET))
+    monkeypatch.setattr(
+        auth,
+        "send_otp_email",
+        lambda *, recipient_email, otp_code, purpose, **kwargs: sent_otps.append(recipient_email),
+    )
+
+    for bad_email in (
+        "abc@gmail.com",
+        "bad_user@gmail.com",
+        "bad..dots@gmail.com",
+        "walker@gmial.com",
+        "fake@mailinator.com",
+        "placeholder@example.com",
+    ):
+        status, body = _response(auth.lambda_handler(_event("POST", "/auth/register", {
+            "email": bad_email,
+            "password": "Correct-Horse-Battery-42",
+        }), None))
+        assert status == 400
+        assert "error" in body
+        assert sent_otps == []
+        assert bad_email not in repository.users
+
+
+def test_wrong_password_returns_explicit_error_while_unknown_email_stays_generic(monkeypatch):
+    repository = FakeRepository()
+    monkeypatch.setattr(auth, "_dependencies", lambda: (CONFIG, repository, SECRET))
+    monkeypatch.setattr(auth, "send_otp_email", lambda **kwargs: None)
+
+    status, _ = _response(auth.lambda_handler(_event("POST", "/auth/register", {
+        "email": "validuser123@gmail.com",
+        "password": "Correct-Horse-Battery-42",
+    }), None))
+    assert status == 201
+
+    status, wrong_pw = _response(auth.lambda_handler(_event("POST", "/auth/login", {
+        "email": "validuser123@gmail.com",
+        "password": "Wrong-Password-Here-99",
+    }), None))
+    assert status == 401
+    assert "Wrong password" in wrong_pw["error"]
+
+    status, unknown = _response(auth.lambda_handler(_event("POST", "/auth/login", {
+        "email": "nobodyhere999@gmail.com",
+        "password": "Wrong-Password-Here-99",
+    }), None))
+    assert status == 401
+    assert unknown["error"] == "Invalid credentials or session"

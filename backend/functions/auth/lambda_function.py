@@ -31,7 +31,7 @@ from backend.shared.auth.amazon_lwa import (
     verify_amazon_token_and_fetch_profile,
 )
 from backend.shared.auth.config import get_auth_config
-from backend.shared.auth.email_otp import OtpDeliveryError, send_otp_email
+from backend.shared.auth.email_otp import OtpDeliveryError, send_otp_email, validate_email_address
 from backend.shared.auth.http import bearer_token, parse_json_body, response
 from backend.shared.auth.passwords import hash_password, verify_password
 from backend.shared.auth.repository import AuthRepository, DuplicateUserError, InvalidSessionError, utc_iso
@@ -140,6 +140,10 @@ class OtpRateLimitError(Exception):
     """Raised when resend-otp is requested before cooldown elapses."""
 
 
+class IncorrectPasswordError(PermissionError):
+    """Raised when an active user supplies the wrong password."""
+
+
 def _start_otp_challenge(
     *,
     user: dict,
@@ -203,10 +207,11 @@ def _start_otp_challenge(
 
 
 def _register(body: dict, repository: AuthRepository, config: dict, secret: str) -> dict:
-    email = str(body.get("email", "")).strip().lower()
+    email = validate_email_address(
+        body.get("email", ""),
+        check_mx=bool(config.get("verify_email_mx", True)),
+    )
     password = body.get("password")
-    if not _EMAIL_RE.match(email) or len(email) > 254:
-        raise ValueError("A valid email address is required")
     if not isinstance(password, str):
         raise ValueError("A password is required")
 
@@ -409,24 +414,38 @@ def _amazon_login(body: dict, repository: AuthRepository, config: dict, secret: 
 
 
 def _login(body: dict, repository: AuthRepository, config: dict, secret: str) -> dict:
-    email = str(body.get("email", "")).strip().lower()
+    raw_email = str(body.get("email", "")).strip().lower()
     password = body.get("password")
-    if not isinstance(password, str) or not password or len(password) > 256 or not email:
+    if not isinstance(password, str) or not password or len(password) > 256 or not raw_email:
         raise PermissionError("Invalid email or password")
+
+    email = validate_email_address(
+        raw_email,
+        check_mx=bool(config.get("verify_email_mx", True)),
+    )
 
     user = repository.get_user(email)
     # Verify a fixed dummy hash for unknown emails to reduce obvious timing differences.
     dummy_hash = _DUMMY_PASSWORD_HASH
     stored_hash = (user or {}).get("password_hash") or dummy_hash
     valid_password = verify_password(password, stored_hash)
-    if not user or not valid_password or user.get("status") != "active":
+    if not user or user.get("status") != "active":
         raise PermissionError("Invalid email or password")
     if user.get("role") not in {"user", "admin"}:
         raise PermissionError("Invalid email or password")
+    if not user.get("password_hash"):
+        raise IncorrectPasswordError(
+            "This account uses Sign in with Amazon and does not have a password set."
+        )
+    if not valid_password:
+        raise IncorrectPasswordError(
+            "Wrong password. Please check your password and try again."
+        )
 
+    purpose = "register" if user.get("email_verified") is False else "login"
     return _start_otp_challenge(
         user=user,
-        purpose="login",
+        purpose=purpose,
         repository=repository,
         config=config,
         secret=secret,
@@ -646,6 +665,8 @@ def lambda_handler(event, context):
     except OtpVerificationError as exc:
         return response(401, {"error": str(exc)}, event)
     except AmazonAuthError as exc:
+        return response(401, {"error": str(exc)}, event)
+    except IncorrectPasswordError as exc:
         return response(401, {"error": str(exc)}, event)
     except PermissionError:
         # Deliberately generic to avoid confirming whether an account exists.

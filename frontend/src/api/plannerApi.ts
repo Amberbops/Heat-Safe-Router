@@ -12,8 +12,46 @@ export const API_BASE_URL = (
 ).replace(/\/+$/, '');
 
 const SPOTS_STORAGE_KEY = 'heatsafe_aws_coolspots_v1';
-const REQUESTS_STORAGE_KEY = 'heatsafe_aws_spot_requests_v1';
+const LEGACY_REQUESTS_STORAGE_KEY = 'heatsafe_aws_spot_requests_v1';
+const REQUESTS_STORAGE_PREFIX = 'heatsafe_aws_spot_requests_v2';
 const AUTH_STORAGE_KEY = 'heatsafe_aws_auth_session_v1';
+
+function getCurrentAuthScope(): { role: UserRole; scopeKey: string } {
+  try {
+    const rawUser = localStorage.getItem('heatsafe_auth_user_v2');
+    if (rawUser) {
+      const parsed = JSON.parse(rawUser);
+      const role: UserRole = parsed?.role || 'guest';
+      const idOrEmail = String(parsed?.user_id || parsed?.email || '').trim().toLowerCase();
+      if (role !== 'guest' && idOrEmail) {
+        return { role, scopeKey: `${role}:${idOrEmail}` };
+      }
+    }
+  } catch {
+    // safe
+  }
+  try {
+    const rawSession = localStorage.getItem(AUTH_STORAGE_KEY);
+    if (rawSession) {
+      const parsed = JSON.parse(rawSession);
+      const role: UserRole = parsed?.role || 'guest';
+      const email = String(parsed?.email || '').trim().toLowerCase();
+      if (role !== 'guest' && email) {
+        return { role, scopeKey: `${role}:${email}` };
+      }
+    }
+  } catch {
+    // safe
+  }
+  return { role: 'guest', scopeKey: '' };
+}
+
+function getScopedRequestsKey(roleOverride?: UserRole): string | null {
+  const scope = getCurrentAuthScope();
+  const effectiveRole = roleOverride || scope.role;
+  if (effectiveRole === 'guest' || !scope.scopeKey) return null;
+  return `${REQUESTS_STORAGE_PREFIX}:${effectiveRole}:${scope.scopeKey.split(':').slice(1).join(':')}`;
+}
 
 // Real-time inter-tab & role synchronization channel
 const syncChannel =
@@ -169,21 +207,7 @@ const DEFAULT_COOL_SPOTS: CoolSpot[] = [
   },
 ];
 
-const DEFAULT_COOL_SPOT_REQUESTS: CoolSpotRequest[] = [
-  {
-    request_id: 'req_khatiwala_tank_seed',
-    user_email: 'walker@indore.in',
-    city: 'indore',
-    suggested_name: 'vallabh garden khatiwala tank',
-    message: 'pyau and extensive shade throughout the path nearby',
-    lat: 22.6973,
-    lon: 75.8626,
-    suggested_logo: 'tree_canopy',
-    spot_image_url: '',
-    status: 'approved',
-    created_at: new Date().toISOString(),
-  },
-];
+// Legacy DEFAULT_COOL_SPOT_REQUESTS removed so a new user never sees seeded requests from another account.
 
 export class PlannerApiError extends Error {
   status?: number;
@@ -928,103 +952,124 @@ export async function submitCoolSpotRequest(
   payload: Omit<CoolSpotRequest, 'request_id' | 'status' | 'created_at'>,
   accessToken?: string
 ): Promise<CoolSpotRequest> {
-  const token = getActiveToken(accessToken);
-  let newRequest: CoolSpotRequest = {
-    ...payload,
-    request_id: `req_${Date.now()}`,
-    status: 'pending',
-    created_at: new Date().toISOString(),
-  };
-
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (token) headers['Authorization'] = `Bearer ${token}`;
-
-  // 1. Attempt AWS API Gateway sync
-  try {
-    const res = await fetch(`${API_BASE_URL}/cool-spots/requests`, {
+  const res = await authorizedFetch(
+    `${API_BASE_URL}/cool-spots/requests`,
+    {
       method: 'POST',
-      headers,
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        city: newRequest.city || 'indore',
-        suggested_name: newRequest.suggested_name,
-        message: newRequest.message,
-        lat: Number(newRequest.lat),
-        lon: Number(newRequest.lon),
-        suggested_logo: newRequest.suggested_logo,
-        spot_image_url: newRequest.spot_image_url,
+        city: payload.city || 'indore',
+        suggested_name: payload.suggested_name,
+        message: payload.message,
+        lat: Number(payload.lat),
+        lon: Number(payload.lon),
+        suggested_logo: payload.suggested_logo,
+        spot_image_url: payload.spot_image_url,
       }),
-    });
-    if (res.ok) {
-      const saved = await res.json();
-      if (saved.request_id) {
-        newRequest.request_id = saved.request_id;
+    },
+    accessToken
+  );
+
+  if (!res.ok) {
+    throw new Error(
+      await extractApiError(res, `Failed to submit cool spot request (HTTP ${res.status})`)
+    );
+  }
+
+  const saved = await res.json();
+  const savedRequest: CoolSpotRequest = saved?.request
+    ? {
+        ...saved.request,
+        lat: Number(saved.request.lat),
+        lon: Number(saved.request.lon),
       }
-      console.info('[AWS Sync] Successfully synced cool spot request to AWS.');
-    } else {
-      console.info(`[AWS Sync] Endpoint returned ${res.status}. Storing in persistent sync queue.`);
-    }
-  } catch (err) {
-    console.info('[AWS Sync] Network/API endpoint unavailable, storing in persistent sync queue.', err);
-  }
+    : {
+        ...payload,
+        request_id: saved?.request_id || `req_${Date.now()}`,
+        status: 'pending',
+        created_at: new Date().toISOString(),
+      };
 
-  // 2. Persist safely with browser storage quota protection
-  try {
-    const stored = localStorage.getItem(REQUESTS_STORAGE_KEY);
-    const allRequests: CoolSpotRequest[] = stored ? JSON.parse(stored) : [];
-    const filtered = allRequests.filter((r) => r.request_id !== newRequest.request_id);
-    filtered.unshift(newRequest);
-    localStorage.setItem(REQUESTS_STORAGE_KEY, JSON.stringify(filtered));
-  } catch (quotaErr) {
-    console.warn('[Storage] Quota exceeded with image. Storing compact request record without heavy image.', quotaErr);
+  // Persist into user-scoped cache only (never shared across users)
+  const scopedKey = getScopedRequestsKey();
+  if (scopedKey) {
     try {
-      const stored = localStorage.getItem(REQUESTS_STORAGE_KEY);
+      const stored = localStorage.getItem(scopedKey);
       const allRequests: CoolSpotRequest[] = stored ? JSON.parse(stored) : [];
-      const compactRequest: CoolSpotRequest = { ...newRequest, spot_image_url: '' };
-      allRequests.unshift(compactRequest);
-      localStorage.setItem(REQUESTS_STORAGE_KEY, JSON.stringify(allRequests));
+      const filtered = allRequests.filter((r) => r.request_id !== savedRequest.request_id);
+      filtered.unshift(savedRequest);
+      try {
+        localStorage.setItem(scopedKey, JSON.stringify(filtered));
+      } catch {
+        const compactRequest: CoolSpotRequest = { ...savedRequest, spot_image_url: '' };
+        const compactList = filtered.map((r) =>
+          r.request_id === savedRequest.request_id ? compactRequest : r
+        );
+        localStorage.setItem(scopedKey, JSON.stringify(compactList));
+      }
     } catch {
-      // Safe fallback
+      // Non-blocking
     }
   }
 
-  // 3. Broadcast to all open tabs and role views in real time
-  notifySync('NEW_REQUEST', newRequest);
-
-  return newRequest;
+  notifySync('NEW_REQUEST', savedRequest);
+  return savedRequest;
 }
 
 export const submitUserCoolSpotRequest = submitCoolSpotRequest;
 
-export async function fetchCoolSpotRequests(accessToken?: string): Promise<CoolSpotRequest[]> {
+export async function fetchCoolSpotRequests(
+  accessToken?: string,
+  roleOverride?: UserRole
+): Promise<CoolSpotRequest[]> {
   try {
-    const res = await authorizedFetch(`${API_BASE_URL}/admin/cool-spots/requests`, {}, accessToken);
+    localStorage.removeItem(LEGACY_REQUESTS_STORAGE_KEY);
+  } catch {
+    // non-blocking
+  }
+
+  const scope = getCurrentAuthScope();
+  const effectiveRole = roleOverride || scope.role;
+  if (effectiveRole === 'guest') {
+    return [];
+  }
+
+  const endpoint =
+    effectiveRole === 'admin'
+      ? `${API_BASE_URL}/admin/cool-spots/requests`
+      : `${API_BASE_URL}/cool-spots/requests`;
+  const scopedKey = getScopedRequestsKey(effectiveRole);
+
+  try {
+    const res = await authorizedFetch(endpoint, {}, accessToken);
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data.requests)) {
-        try {
-          localStorage.setItem(REQUESTS_STORAGE_KEY, JSON.stringify(data.requests));
-        } catch {
-          // Non-blocking
+        if (scopedKey) {
+          try {
+            localStorage.setItem(scopedKey, JSON.stringify(data.requests));
+          } catch {
+            // Non-blocking
+          }
         }
         return data.requests;
       }
     }
   } catch {
-    // Local fallback
+    // Scoped cache fallback below
   }
 
+  if (!scopedKey) return [];
   try {
-    const stored = localStorage.getItem(REQUESTS_STORAGE_KEY);
+    const stored = localStorage.getItem(scopedKey);
     if (stored) {
       const parsed: CoolSpotRequest[] = JSON.parse(stored);
-      if (parsed.length > 0) return parsed;
+      return Array.isArray(parsed) ? parsed : [];
     }
-    // Pre-seed default requests if empty
-    localStorage.setItem(REQUESTS_STORAGE_KEY, JSON.stringify(DEFAULT_COOL_SPOT_REQUESTS));
-    return DEFAULT_COOL_SPOT_REQUESTS;
   } catch {
-    return DEFAULT_COOL_SPOT_REQUESTS;
+    // Safe fallback
   }
+  return [];
 }
 
 export const getAdminRequests = fetchCoolSpotRequests;
@@ -1060,15 +1105,18 @@ export async function updateSpotRequestStatus(
     );
   }
 
-  try {
-    const stored = localStorage.getItem(REQUESTS_STORAGE_KEY);
-    const allRequests: CoolSpotRequest[] = stored ? JSON.parse(stored) : [];
-    const updated = allRequests.map((r) =>
-      r.request_id === requestId ? { ...r, status: status.toLowerCase() as any } : r
-    );
-    localStorage.setItem(REQUESTS_STORAGE_KEY, JSON.stringify(updated));
-  } catch {
-    // Safe
+  const scopedKey = getScopedRequestsKey('admin');
+  if (scopedKey) {
+    try {
+      const stored = localStorage.getItem(scopedKey);
+      const allRequests: CoolSpotRequest[] = stored ? JSON.parse(stored) : [];
+      const updated = allRequests.map((r) =>
+        r.request_id === requestId ? { ...r, status: status.toLowerCase() as any } : r
+      );
+      localStorage.setItem(scopedKey, JSON.stringify(updated));
+    } catch {
+      // Safe
+    }
   }
 
   notifySync('REQUEST_STATUS_UPDATED', { requestId, status });

@@ -15,6 +15,75 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
+const STRICT_EMAIL_RE =
+  /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/;
+const GMAIL_DOMAINS = new Set(['gmail.com', 'googlemail.com']);
+const GMAIL_BASE_RE = /^[a-z0-9]+(?:\.[a-z0-9]+)*$/;
+const TYPO_DOMAIN_SUGGESTIONS: Record<string, string> = {
+  'gmial.com': 'gmail.com',
+  'gmal.com': 'gmail.com',
+  'gmai.com': 'gmail.com',
+  'gamil.com': 'gmail.com',
+  'gnail.com': 'gmail.com',
+  'gimail.com': 'gmail.com',
+  'gmail.co': 'gmail.com',
+  'gmail.con': 'gmail.com',
+  'gmail.cm': 'gmail.com',
+  'gmail.om': 'gmail.com',
+  'googlemail.co': 'googlemail.com',
+  'hotmal.com': 'hotmail.com',
+  'outlok.com': 'outlook.com',
+  'yaho.com': 'yahoo.com',
+};
+const BLOCKED_DUMMY_DOMAINS = new Set([
+  'example.com',
+  'example.org',
+  'example.net',
+  'test.com',
+  'mailinator.com',
+  'tempmail.com',
+  'guerrillamail.com',
+  '10minutemail.com',
+  'yopmail.com',
+  'trashmail.com',
+  'dispostable.com',
+  'fakeinbox.com',
+  'throwawaymail.com',
+]);
+
+function validateEmailClientSide(rawEmail: string): string | null {
+  const cleaned = rawEmail.trim().toLowerCase();
+  if (!cleaned || cleaned.length > 254 || !STRICT_EMAIL_RE.test(cleaned)) {
+    return 'Please enter a valid email address (for example, name@gmail.com).';
+  }
+  const atIdx = cleaned.indexOf('@');
+  const local = cleaned.slice(0, atIdx);
+  const domain = cleaned.slice(atIdx + 1);
+  const tld = domain.split('.').pop() || '';
+  if (tld === 'invalid' || tld === 'local' || tld === 'localhost' || tld === 'test') {
+    return 'Please enter a real email address; test/placeholder domains cannot receive codes.';
+  }
+  if (TYPO_DOMAIN_SUGGESTIONS[domain]) {
+    return `Invalid email domain '@${domain}'. Did you mean '@${TYPO_DOMAIN_SUGGESTIONS[domain]}'?`;
+  }
+  if (BLOCKED_DUMMY_DOMAINS.has(domain)) {
+    return 'Disposable or dummy email domains are not allowed. Please enter a real Gmail/email address.';
+  }
+  if (GMAIL_DOMAINS.has(domain)) {
+    const baseUser = local.split('+', 1)[0];
+    const dotless = baseUser.replace(/\./g, '');
+    if (
+      !GMAIL_BASE_RE.test(baseUser) ||
+      baseUser.length < 6 ||
+      baseUser.length > 30 ||
+      dotless.length < 6
+    ) {
+      return 'Invalid Gmail address. Gmail usernames must be 6–30 characters using only letters, numbers, and periods (no underscores or hyphens).';
+    }
+  }
+  return null;
+}
+
 interface AuthFormPanelProps {
   /** Optional callback invoked after local sign-in or registration succeeds. */
   onSuccess?: () => void;
@@ -91,6 +160,12 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
       return;
     }
 
+    const emailValidationError = validateEmailClientSide(email);
+    if (emailValidationError) {
+      setErrorMessage(emailValidationError);
+      return;
+    }
+
     if (authModalTab === 'register' && password.length < 12) {
       setErrorMessage('Password must contain at least 12 characters for account registration.');
       return;
@@ -112,10 +187,12 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
       }
     } catch (err: any) {
       const msg = err?.message || 'Authentication failed.';
-      if (msg.includes('Invalid credentials') || msg.includes('Invalid email')) {
+      if (msg.includes('Wrong password')) {
+        setErrorMessage('Wrong password. Please check your password and try again.');
+      } else if (msg.includes('Invalid credentials') || msg.includes('Invalid email')) {
         setErrorMessage(
           authModalTab === 'signin'
-            ? 'Invalid email or password. If you have not created an account yet, switch to REGISTER above!'
+            ? 'No account found with this email, or invalid credentials. Switch to REGISTER above if you are new!'
             : msg
         );
       } else {
@@ -805,7 +882,13 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••••••"
               className="input-editorial"
-              style={{ paddingLeft: '2.75rem', paddingRight: '2.75rem' }}
+              style={{
+                paddingLeft: '2.75rem',
+                paddingRight: '2.75rem',
+                ...(errorMessage?.toLowerCase().includes('wrong password')
+                  ? { borderColor: '#dc2626', boxShadow: '0 0 0 2px rgba(220, 38, 38, 0.18)' }
+                  : {}),
+              }}
               disabled={isLoading}
             />
             <button
