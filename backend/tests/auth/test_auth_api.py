@@ -466,11 +466,12 @@ def test_wrong_password_returns_explicit_error_while_unknown_email_stays_generic
     assert status == 201
 
     status, wrong_pw = _response(auth.lambda_handler(_event("POST", "/auth/login", {
-        "email": "validuser123@gmail.com",
-        "password": "Wrong-Password-Here-99",
+        "email": "ValidUser123@GMAIL.COM",
+        "password": "correct-horse-battery-42",
     }), None))
     assert status == 401
-    assert "Wrong password" in wrong_pw["error"]
+    assert "Invalid credentials" in wrong_pw["error"]
+    assert "wrong password" in wrong_pw["error"].lower()
 
     status, unknown = _response(auth.lambda_handler(_event("POST", "/auth/login", {
         "email": "nobodyhere999@gmail.com",

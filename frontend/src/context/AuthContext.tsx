@@ -38,6 +38,7 @@ interface AuthContextType {
   accessToken: string | undefined;
   isAuthenticated: boolean;
   isLoading: boolean;
+  isAmazonCallbackPending: boolean;
   authError: string | null;
   clearAuthError: () => void;
   pendingOtpChallenge: OtpChallengeResponse | null;
@@ -78,7 +79,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   });
 
-  const [isLoading, setIsLoading] = useState<boolean>(() => {
+  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isAmazonCallbackPending, setIsAmazonCallbackPending] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return new URLSearchParams(window.location.search).has('code');
   });
@@ -175,6 +177,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (authCode && !inFlightAmazonCodes.has(authCode)) {
       inFlightAmazonCodes.add(authCode);
       const redirectUri = `${window.location.origin}/`;
+      setIsAmazonCallbackPending(true);
       setIsLoading(true);
       setAuthError(null);
       try {
@@ -204,6 +207,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           setAuthError(msg);
         })
         .finally(() => {
+          setIsAmazonCallbackPending(false);
           setIsLoading(false);
         });
       return;
@@ -369,6 +373,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         accessToken,
         isAuthenticated,
         isLoading,
+        isAmazonCallbackPending,
         authError,
         clearAuthError,
         pendingOtpChallenge,
