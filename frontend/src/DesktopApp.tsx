@@ -283,10 +283,10 @@ export function App() {
         controller.signal
       );
 
-      // Fetch live UV index and enrich route alternatives
+      // Fetch live UV index from the route's actual origin so rural/all-India routes get accurate UV
       const liveUv = await fetchLiveUvIndex(
-        selectedCity.center.lat,
-        selectedCity.center.lon
+        validation.origin.lat,
+        validation.origin.lon
       );
 
       const enrichedRoutes = (response?.routes || []).map((route: any) => {
@@ -1098,7 +1098,7 @@ export function App() {
             }}
           >
             <span>Heat-Safe Router • Powered by AWS Lambda, API Gateway & HeiGIT ORS</span>
-            <span>Indore, Madhya Pradesh Service Region</span>
+            <span>All-India Urban & Rural Coverage (PathExists)</span>
           </div>
         </div>
       </footer>

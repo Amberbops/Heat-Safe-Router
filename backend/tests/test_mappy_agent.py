@@ -104,3 +104,17 @@ def test_live_route_matching_deviation_and_arrival():
     s4 = match_gps_to_routes(22.7256, 75.8656, 6.0, routes, "route-1", 0)
     assert s4["status"] == "arrived"
     assert s4["progress_percent"] == 100.0
+
+
+def test_all_india_rural_and_100km_validation():
+    # Rural MP Sehore-area coordinates should pass anywhere inside India
+    ok, code, _ = validate_location_pair(23.2032, 77.0844, 23.2450, 77.1200, "india")
+    assert ok is True and code is None
+
+    # >100 km pair inside India rejected with ROUTE_TOO_LONG
+    ok2, code2, _ = validate_location_pair(22.7196, 75.8577, 28.6139, 77.2090, "india")
+    assert ok2 is False and code2 == "ROUTE_TOO_LONG"
+
+    # Outside India rejected cleanly
+    ok3, code3, _ = validate_location_pair(51.5074, -0.1278, 51.5150, -0.1400, "india")
+    assert ok3 is False and code3 == "UNSUPPORTED_LOCATION"

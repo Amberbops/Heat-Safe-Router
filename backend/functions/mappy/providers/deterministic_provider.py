@@ -28,7 +28,7 @@ class DeterministicProvider(BaseAIProvider):
                 break
 
         lower = user_text.lower()
-        city = context.get("city", "indore")
+        city = context.get("city", "india")
         session_id = context.get("session_id", "default-session")
 
         # 1. Stop navigation
@@ -114,7 +114,7 @@ class DeterministicProvider(BaseAIProvider):
             "provider": "deterministic",
             "reply": (
                 "I'm Mappy, your heat-safe walking assistant. "
-                "Ask me: 'Hey Mappy, find the best walking route to Rajwada from my current location.'"
+                "Ask me: 'Hey Mappy, find the best walking route to any landmark, town, or village in India.'"
             ),
             "tool_calls": [],
         }

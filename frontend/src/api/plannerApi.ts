@@ -432,7 +432,7 @@ export async function fetchPlannedRoutes(
   signal?: AbortSignal
 ): Promise<PlanRouteResponse> {
   const query = new URLSearchParams({
-    city: params.city.toLowerCase(),
+    city: (params.city || 'india').toLowerCase(),
     originLat: String(params.originLat),
     originLon: String(params.originLon),
     destLat: String(params.destLat),
@@ -542,6 +542,10 @@ export async function fetchPlannedRoutes(
     ...payload,
     status: payload?.status || 'ok',
     request_id: String(payload?.request_id || ''),
+    city: typeof payload?.city === 'object' ? payload?.city?.id : payload?.city || params.city,
+    coverage: payload?.coverage,
+    path_exists: payload?.path_exists,
+    routing_profile: payload?.routing_profile,
     origin: {
       lat: toSafeNumber(payload?.origin?.lat ?? payload?.origin?.latitude, params.originLat),
       lon: toSafeNumber(payload?.origin?.lon ?? payload?.origin?.longitude, params.originLon),
@@ -558,6 +562,42 @@ export async function fetchPlannedRoutes(
     model: payload?.model,
     storage: payload?.storage,
   };
+}
+
+export interface IndiaPlaceResult {
+  name: string;
+  display_name: string;
+  lat: number;
+  lon: number;
+}
+
+export async function searchIndiaPlaces(query: string): Promise<IndiaPlaceResult[]> {
+  const clean = query.trim();
+  if (clean.length < 2) return [];
+  const params = new URLSearchParams({
+    q: clean,
+    format: 'json',
+    countrycodes: 'in',
+    limit: '5',
+  });
+  try {
+    const res = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    if (!Array.isArray(data)) return [];
+    return data
+      .map((item: any) => ({
+        name: String(item.display_name || clean).split(',')[0].trim(),
+        display_name: String(item.display_name || clean),
+        lat: Number(Number(item.lat).toFixed(5)),
+        lon: Number(Number(item.lon).toFixed(5)),
+      }))
+      .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon));
+  } catch {
+    return [];
+  }
 }
 
 export async function fetchLiveUvIndex(lat: number, lon: number): Promise<number> {
@@ -761,6 +801,7 @@ export async function fetchCoolSpots(city: string = 'indore'): Promise<CoolSpot[
   }
 
   return combined.filter((s) => {
+    if (normCity === 'india' || normCity === 'all' || normCity === 'all-india') return true;
     if (!s.city) return true;
     const spotCity = s.city.toLowerCase();
     return spotCity === normCity || spotCity.includes(normCity) || normCity.includes(spotCity);
@@ -774,7 +815,7 @@ export async function fetchNearbyCoolSpotsCompact(params: {
   radiusM?: number;
   limit?: number;
 }): Promise<CoolSpot[]> {
-  const city = (params.city || 'indore').toLowerCase();
+  const city = (params.city || 'india').toLowerCase();
   const query = new URLSearchParams({
     city,
     lat: String(params.lat),
@@ -818,7 +859,7 @@ export async function sendMappyTurn(params: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         action: 'chat',
-        city: (params.city || 'indore').toLowerCase(),
+        city: (params.city || 'india').toLowerCase(),
         compact: params.compact ?? true,
         messages: [{ role: 'user', content: params.message }],
         ...(params.location ? { current_location: params.location } : {}),

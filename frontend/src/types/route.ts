@@ -108,6 +108,9 @@ export interface PlanRouteResponse {
   status: string;
   request_id: string;
   city?: string;
+  coverage?: string;
+  path_exists?: boolean;
+  routing_profile?: string;
   origin: Coordinates;
   destination: Coordinates;
   weather: WeatherData;

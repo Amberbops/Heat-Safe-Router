@@ -1,5 +1,6 @@
-import type { FC, FormEvent } from 'react';
-import { ArrowUpDown, Compass, Crosshair, Loader2, MapPin, Navigation } from 'lucide-react';
+import { useState, type FC, type FormEvent } from 'react';
+import { ArrowUpDown, Compass, Crosshair, Loader2, MapPin, Navigation, Search } from 'lucide-react';
+import { searchIndiaPlaces, type IndiaPlaceResult } from '../api/plannerApi';
 import { getEnabledCities, type CityConfig } from '../config/supportedCities';
 import type { RecommendationMode } from '../types/route';
 
@@ -47,6 +48,21 @@ export const RouteControls: FC<RouteControlsProps> = ({
   hasRoutes,
 }) => {
   const enabledCities = getEnabledCities();
+  const [placeQuery, setPlaceQuery] = useState('');
+  const [placeResults, setPlaceResults] = useState<IndiaPlaceResult[]>([]);
+  const [searchingPlace, setSearchingPlace] = useState(false);
+
+  const handlePlaceSearch = async () => {
+    const clean = placeQuery.trim();
+    if (clean.length < 2) return;
+    setSearchingPlace(true);
+    try {
+      const results = await searchIndiaPlaces(clean);
+      setPlaceResults(results);
+    } finally {
+      setSearchingPlace(false);
+    }
+  };
 
   return (
     <form
@@ -61,7 +77,7 @@ export const RouteControls: FC<RouteControlsProps> = ({
           className="utility-label"
           style={{ display: 'block', marginBottom: '0.55rem' }}
         >
-          SELECT CITY
+          COVERAGE REGION / QUICK HUB
         </label>
         <div>
           <select
@@ -79,9 +95,119 @@ export const RouteControls: FC<RouteControlsProps> = ({
           </select>
         </div>
         <p style={{ fontSize: '0.76rem', marginTop: '0.4rem', opacity: 0.75 }}>
-          Active service bounds: {selectedCity.bounds.minLat}°N–{selectedCity.bounds.maxLat}°N,{' '}
-          {selectedCity.bounds.minLon}°E–{selectedCity.bounds.maxLon}°E
+          All-India Urban &amp; Rural PathExists coverage ({selectedCity.bounds.minLat}°N–{selectedCity.bounds.maxLat}°N,{' '}
+          {selectedCity.bounds.minLon}°E–{selectedCity.bounds.maxLon}°E) · up to 100 km walk
         </p>
+      </div>
+
+      <div>
+        <label
+          htmlFor="india-place-search"
+          className="utility-label"
+          style={{ display: 'block', marginBottom: '0.45rem' }}
+        >
+          SEARCH VILLAGE, TOWN OR LANDMARK (INDIA)
+        </label>
+        <div style={{ display: 'flex', gap: '0.5rem' }}>
+          <input
+            id="india-place-search"
+            type="text"
+            className="input-editorial"
+            placeholder="e.g., Sehore, Lalbagh, Majuli, Connaught Place..."
+            value={placeQuery}
+            onChange={(e) => setPlaceQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void handlePlaceSearch();
+              }
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => void handlePlaceSearch()}
+            disabled={searchingPlace || placeQuery.trim().length < 2}
+            className="btn-pill-secondary"
+            style={{ padding: '0 1rem', whiteSpace: 'nowrap' }}
+          >
+            {searchingPlace ? <Loader2 size={14} /> : <Search size={14} />}
+            <span>FIND</span>
+          </button>
+        </div>
+        {placeResults.length > 0 && (
+          <div
+            style={{
+              marginTop: '0.5rem',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.4rem',
+              maxHeight: '170px',
+              overflowY: 'auto',
+            }}
+          >
+            {placeResults.map((place, idx) => (
+              <div
+                key={`${place.lat}-${place.lon}-${idx}`}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '0.5rem',
+                  padding: '0.45rem 0.7rem',
+                  borderRadius: '0.85rem',
+                  backgroundColor: 'var(--color-olive)',
+                  fontSize: '0.75rem',
+                }}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {place.display_name}
+                </span>
+                <div style={{ display: 'flex', gap: '0.3rem', flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOriginLatChange(String(place.lat));
+                      onOriginLonChange(String(place.lon));
+                      setPlaceResults([]);
+                    }}
+                    style={{
+                      padding: '0.2rem 0.5rem',
+                      borderRadius: '999px',
+                      border: '1px solid var(--color-forest)',
+                      backgroundColor: 'transparent',
+                      color: 'var(--color-forest)',
+                      fontSize: '0.66rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    SET A
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDestLatChange(String(place.lat));
+                      onDestLonChange(String(place.lon));
+                      setPlaceResults([]);
+                    }}
+                    style={{
+                      padding: '0.2rem 0.5rem',
+                      borderRadius: '999px',
+                      border: 'none',
+                      backgroundColor: 'var(--color-forest)',
+                      color: 'var(--color-cream)',
+                      fontSize: '0.66rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    SET B
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div

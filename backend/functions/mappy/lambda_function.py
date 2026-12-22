@@ -14,6 +14,7 @@ from backend.functions.planner.lambda_function import (
     get_routes,
     get_weather,
     rank_routes,
+    resolve_routes_with_profile,
 )
 from .providers.deterministic_provider import DeterministicProvider
 from .providers.gemini_provider import GeminiProvider
@@ -98,7 +99,9 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
 
     # 2. Conversational Agent Turn
     messages = body.get("messages") or []
-    city_id = str(body.get("city", "indore")).strip().lower()
+    city_id = str(body.get("city", "india")).strip().lower()
+    if city_id in ("all", "all-india", ""):
+        city_id = "india"
     current_location = body.get("current_location")
     compact_mode = str(body.get("compact", "")).strip().lower() in {"1", "true", "yes"}
 
@@ -138,7 +141,7 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                 },
             )
 
-        resolved_dest = resolve_destination(dest_query, city_id)
+        resolved_dest = resolve_destination(dest_query, city_id, current_location=current_location)
         if not resolved_dest:
             return api_response(
                 200,
@@ -146,7 +149,7 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                     "status": "destination_not_found",
                     "session_id": session_id,
                     "provider": decision.get("provider"),
-                    "reply": f"I couldn't resolve '{dest_query}' in Indore. Try Rajwada, Sarafa, 56 Dukan, or Palasia.",
+                    "reply": f"I couldn't resolve '{dest_query}' in India. Try adding the town, district, or state name.",
                 },
             )
 
@@ -162,9 +165,15 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             return api_error(422, err_code or "UNSUPPORTED_LOCATION", err_msg or "Unsupported location.")
 
         weather = get_weather(origin_lat, origin_lon)
-        features = get_routes(origin_lat, origin_lon, dest_lat, dest_lon)
+        features, routing_profile = resolve_routes_with_profile(
+            origin_lat, origin_lon, dest_lat, dest_lon
+        )
         if not features:
-            return api_error(422, "NO_WALKING_ROUTE", "No walkable route was found between these locations.")
+            return api_error(
+                422,
+                "NO_WALKING_ROUTE",
+                "No walkable or trail path exists between these locations (PathExists = false).",
+            )
 
         routes = []
         for idx, feat in enumerate(features):
@@ -200,11 +209,14 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         hs_id = mappy_recs["heat_safe"]["route_id"]
         hs_route = next((r for r in routes if r["route_id"] == hs_id), routes[0])
 
-        city = SUPPORTED_CITIES[city_id]
+        city = SUPPORTED_CITIES.get(city_id) or SUPPORTED_CITIES["india"]
         plan_payload = {
             "status": "ok",
+            "coverage": "all-india",
+            "path_exists": True,
+            "routing_profile": routing_profile or "foot-walking",
             "request_id": f"req-{uuid.uuid4()}",
-            "city": {"id": city_id, "name": city["name"]},
+            "city": {"id": city["id"], "name": city["name"]},
             "origin": {"latitude": origin_lat, "longitude": origin_lon},
             "destination": {
                 "latitude": dest_lat,

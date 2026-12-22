@@ -80,7 +80,10 @@ class CoolSpotsService:
         compact: bool = False,
     ) -> dict:
         city = normalize_city(city_value)
-        spots = [dict(s) for s in self.repository.list_spots(city)]
+        if city in {"india", "all", "all-india"} and hasattr(self.repository, "list_all_spots"):
+            spots = [dict(s) for s in self.repository.list_all_spots()]
+        else:
+            spots = [dict(s) for s in self.repository.list_spots(city)]
 
         ref_lat = ref_lon = None
         if lat not in (None, "") and lon not in (None, ""):
