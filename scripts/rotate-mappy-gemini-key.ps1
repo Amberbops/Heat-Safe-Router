@@ -91,6 +91,10 @@ if (-not $SkipAmplify) {
     Write-Host "4/4 Triggering AWS Amplify rebuild on branch '$Branch'..." -ForegroundColor Cyan
     $job = aws amplify start-job --app-id $AppId --branch-name $Branch --job-type RELEASE --region $Region | ConvertFrom-Json
     Write-Host "   Amplify job #$($job.jobSummary.jobId) started (status: $($job.jobSummary.status))." -ForegroundColor Green
+
+    Write-Host "5/5 Storing server-side Gemini key in AWS SSM (/heatsafe/mappy/gemini-api-key)..." -ForegroundColor Cyan
+    aws ssm put-parameter --name "/heatsafe/mappy/gemini-api-key" --value $NewKey --type "SecureString" --region $Region --overwrite | Out-Null
+    Write-Host "   Updated /heatsafe/mappy/gemini-api-key for heat-safe-mappy Lambda." -ForegroundColor Green
 } else {
     Write-Host "3/4 Skipped AWS Amplify update (-SkipAmplify set)." -ForegroundColor Yellow
 }

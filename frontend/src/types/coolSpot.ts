@@ -38,6 +38,7 @@ export interface CoolSpot {
   image_url?: string;
   verified_by: string;
   created_at: string;
+  distance_m?: number;
 }
 
 export interface CoolSpotRequest {

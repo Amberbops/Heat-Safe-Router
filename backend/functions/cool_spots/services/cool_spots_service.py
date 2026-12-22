@@ -1,6 +1,7 @@
 """Business workflows for public Cool Spots and administrative review."""
 from __future__ import annotations
 
+import math
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -39,14 +40,98 @@ def _decimalize(value: Any) -> Any:
     return value
 
 
+def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> int:
+    dlat = math.radians(lat2 - lat1)
+    dlon = math.radians(lon2 - lon1)
+    a = (
+        math.sin(dlat / 2) ** 2
+        + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2) ** 2
+    )
+    return int(round(6371000.0 * 2.0 * math.asin(min(1.0, math.sqrt(a)))))
+
+
+def _spot_lat_lon(spot: dict) -> tuple[float | None, float | None]:
+    coords = spot.get("coords")
+    raw_lat = spot.get("lat")
+    raw_lon = spot.get("lon")
+    if raw_lat is None and isinstance(coords, dict):
+        raw_lat = coords.get("lat")
+    if raw_lon is None and isinstance(coords, dict):
+        raw_lon = coords.get("lon")
+    try:
+        return (float(raw_lat), float(raw_lon)) if raw_lat is not None and raw_lon is not None else (None, None)
+    except (TypeError, ValueError):
+        return None, None
+
+
 class CoolSpotsService:
     def __init__(self, repository: CoolSpotsRepository, media: MediaService):
         self.repository = repository
         self.media = media
 
-    def list_spots(self, city_value: Any) -> dict:
+    def list_spots(
+        self,
+        city_value: Any,
+        *,
+        lat: Any = None,
+        lon: Any = None,
+        radius_m: Any = None,
+        limit: Any = None,
+        compact: bool = False,
+    ) -> dict:
         city = normalize_city(city_value)
-        spots = self.repository.list_spots(city)
+        spots = [dict(s) for s in self.repository.list_spots(city)]
+
+        ref_lat = ref_lon = None
+        if lat not in (None, "") and lon not in (None, ""):
+            try:
+                ref_lat, ref_lon = float(lat), float(lon)
+            except (TypeError, ValueError) as exc:
+                raise ValidationError("lat and lon must be valid numbers") from exc
+
+        if ref_lat is not None and ref_lon is not None:
+            filtered = []
+            max_radius = float(radius_m) if radius_m not in (None, "") else None
+            for spot in spots:
+                s_lat, s_lon = _spot_lat_lon(spot)
+                if s_lat is None or s_lon is None:
+                    continue
+                dist_m = _haversine_m(ref_lat, ref_lon, s_lat, s_lon)
+                if max_radius is not None and max_radius > 0 and dist_m > max_radius:
+                    continue
+                spot["distance_m"] = dist_m
+                filtered.append(spot)
+            filtered.sort(key=lambda item: item.get("distance_m", 10**9))
+            spots = filtered
+
+        if limit not in (None, ""):
+            try:
+                cap = max(1, min(100, int(limit)))
+            except (TypeError, ValueError) as exc:
+                raise ValidationError("limit must be a positive integer") from exc
+            spots = spots[:cap]
+
+        if compact:
+            compact_spots = []
+            for spot in spots:
+                s_lat, s_lon = _spot_lat_lon(spot)
+                entry = {
+                    "id": spot.get("id") or spot.get("spot_id"),
+                    "spot_id": spot.get("spot_id") or spot.get("id"),
+                    "city": spot.get("city", city),
+                    "name": spot.get("name", ""),
+                    "logo_id": spot.get("logo_id") or spot.get("category") or "tree_canopy",
+                    "category": spot.get("category") or spot.get("logo_id") or "canopy_park",
+                    "lat": s_lat,
+                    "lon": s_lon,
+                    "coolingOffsetC": spot.get("coolingOffsetC", 2),
+                    "openHours": spot.get("openHours", "06:00 - 21:00"),
+                }
+                if "distance_m" in spot:
+                    entry["distance_m"] = spot["distance_m"]
+                compact_spots.append(entry)
+            spots = compact_spots
+
         return {"city": city, "spots": spots, "count": len(spots)}
 
     def submit_request(self, body: dict, submitter_identity: dict | None = None) -> dict:

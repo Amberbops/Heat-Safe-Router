@@ -52,6 +52,7 @@ interface AuthContextType {
   register: (email: string, password: string) => Promise<OtpChallengeResponse | null>;
   verifyOtp: (email: string, otpCode: string, challengeToken: string) => Promise<void>;
   resendOtp: (email: string, challengeToken: string) => Promise<OtpChallengeResponse>;
+  completeExternalAuth: (user: AuthUser, tokens: AuthTokens) => void;
   loginWithAmazon: () => Promise<void>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<void>;
@@ -387,6 +388,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         register,
         verifyOtp,
         resendOtp,
+        completeExternalAuth: saveAuthData,
         loginWithAmazon,
         logout,
         refreshSession,

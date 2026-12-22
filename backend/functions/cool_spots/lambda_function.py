@@ -116,7 +116,20 @@ def lambda_handler(event, context):
     try:
         if method == "GET" and path == "/cool-spots":
             query = event.get("queryStringParameters") or {}
-            return response(200, service.list_spots(query.get("city", "indore")), event, allowed_origins)
+            compact = str(query.get("compact", "")).strip().lower() in {"1", "true", "yes"}
+            return response(
+                200,
+                service.list_spots(
+                    query.get("city", "indore"),
+                    lat=query.get("lat"),
+                    lon=query.get("lon"),
+                    radius_m=query.get("radius_m"),
+                    limit=query.get("limit"),
+                    compact=compact,
+                ),
+                event,
+                allowed_origins,
+            )
 
         if method == "GET" and path == "/cool-spots/requests":
             identity = get_verified_identity(event)

@@ -227,6 +227,7 @@ export interface PlanRouteParams {
   originLon: number;
   destLat: number;
   destLon: number;
+  compact?: boolean;
 }
 
 function toSafeNumber(val: unknown, fallback = 0): number {
@@ -436,6 +437,7 @@ export async function fetchPlannedRoutes(
     originLon: String(params.originLon),
     destLat: String(params.destLat),
     destLon: String(params.destLon),
+    ...(params.compact ? { compact: '1' } : {}),
   });
 
   const url = `${API_BASE_URL}/plan-route?${query.toString()}`;
@@ -763,6 +765,112 @@ export async function fetchCoolSpots(city: string = 'indore'): Promise<CoolSpot[
     const spotCity = s.city.toLowerCase();
     return spotCity === normCity || spotCity.includes(normCity) || normCity.includes(spotCity);
   });
+}
+
+export async function fetchNearbyCoolSpotsCompact(params: {
+  city?: string;
+  lat: number;
+  lon: number;
+  radiusM?: number;
+  limit?: number;
+}): Promise<CoolSpot[]> {
+  const city = (params.city || 'indore').toLowerCase();
+  const query = new URLSearchParams({
+    city,
+    lat: String(params.lat),
+    lon: String(params.lon),
+    radius_m: String(params.radiusM ?? 2500),
+    limit: String(params.limit ?? 10),
+    compact: '1',
+  });
+  try {
+    const res = await fetch(`${API_BASE_URL}/cool-spots?${query.toString()}`);
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data.spots)) return data.spots;
+    }
+  } catch {
+    // Fallback below
+  }
+  return await fetchCoolSpots(city);
+}
+
+export interface WatchMappyTurnResult {
+  status: string;
+  provider?: string;
+  reply: string;
+  spoken_summary?: string;
+  plan?: PlanRouteResponse;
+  mappy_recommendations?: any;
+}
+
+export async function sendMappyTurn(params: {
+  message: string;
+  city?: string;
+  location?: { latitude: number; longitude: number } | null;
+  accessToken?: string;
+  compact?: boolean;
+}): Promise<WatchMappyTurnResult> {
+  const res = await authorizedFetch(
+    `${API_BASE_URL}/mappy`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'chat',
+        city: (params.city || 'indore').toLowerCase(),
+        compact: params.compact ?? true,
+        messages: [{ role: 'user', content: params.message }],
+        ...(params.location ? { current_location: params.location } : {}),
+      }),
+    },
+    params.accessToken
+  );
+
+  if (!res.ok) {
+    throw new Error(await extractApiError(res, `Mappy service error (HTTP ${res.status})`));
+  }
+
+  const data = await res.json();
+  let normalizedPlan: PlanRouteResponse | undefined;
+  if (data?.plan && Array.isArray(data.plan.routes)) {
+    const routes = data.plan.routes.map(normalizeRouteAlternative);
+    const recs = data.plan.recommendations || {};
+    const fallbackId = routes[0]?.route_id || 'route_1';
+    normalizedPlan = {
+      ...data.plan,
+      origin: {
+        lat: toSafeNumber(data.plan.origin?.latitude ?? data.plan.origin?.lat, 22.7196),
+        lon: toSafeNumber(data.plan.origin?.longitude ?? data.plan.origin?.lon, 75.8577),
+      },
+      destination: {
+        lat: toSafeNumber(data.plan.destination?.latitude ?? data.plan.destination?.lat, 22.7256),
+        lon: toSafeNumber(data.plan.destination?.longitude ?? data.plan.destination?.lon, 75.8656),
+      },
+      weather: normalizeWeather(data.plan.weather),
+      routes,
+      route_count: routes.length,
+      recommendations: {
+        fast: extractRouteId(recs.fast) || fallbackId,
+        balanced: extractRouteId(recs.balanced) || fallbackId,
+        heat_safe:
+          extractRouteId(recs.heat_safe ?? recs['heat-safe']) ||
+          extractRouteId(data.plan.recommended_route) ||
+          fallbackId,
+      },
+      recommended_route:
+        extractRouteId(data.plan.recommended_route) || fallbackId,
+    };
+  }
+
+  return {
+    status: String(data?.status || 'ok'),
+    provider: data?.provider,
+    reply: String(data?.reply || ''),
+    spoken_summary: data?.spoken_summary,
+    plan: normalizedPlan,
+    mappy_recommendations: data?.mappy_recommendations,
+  };
 }
 
 export async function upsertAdminCoolSpot(

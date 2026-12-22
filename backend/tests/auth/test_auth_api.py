@@ -109,6 +109,48 @@ class FakeRepository:
         item.update(revoked=True, revoked_at=now_iso)
         return True
 
+    def create_watch_pairing(self, *, pair_code, device_secret_hash, expires_at, now_iso):
+        key_val = f"watchpair:{pair_code}"
+        if key_val in self.sessions:
+            raise auth.InvalidSessionError("Pairing code collision")
+        self.sessions[key_val] = {
+            "session_id": key_val,
+            "pair_status": "pending",
+            "device_secret_hash": device_secret_hash,
+            "expires_at": expires_at,
+            "ttl": expires_at,
+            "created_at": now_iso,
+            "updated_at": now_iso,
+            "revoked": False,
+        }
+
+    def approve_watch_pairing(self, *, pair_code, user_id, email, role, now_epoch, now_iso):
+        key_val = f"watchpair:{pair_code}"
+        item = self.sessions.get(key_val)
+        if not item or item["pair_status"] != "pending" or item["expires_at"] <= now_epoch:
+            raise auth.InvalidSessionError("Pairing code is invalid or expired")
+        item.update(
+            pair_status="approved",
+            approved_user_id=user_id,
+            approved_email=email,
+            approved_role=role,
+            updated_at=now_iso,
+        )
+        return dict(item)
+
+    def consume_watch_pairing(self, *, pair_code, device_secret_hash, now_epoch, now_iso):
+        key_val = f"watchpair:{pair_code}"
+        item = self.sessions.get(key_val)
+        if (
+            not item
+            or item["pair_status"] != "approved"
+            or item["device_secret_hash"] != device_secret_hash
+            or item["expires_at"] <= now_epoch
+        ):
+            raise auth.InvalidSessionError("Watch pairing expired or already claimed")
+        item.update(pair_status="consumed", revoked=True, updated_at=now_iso)
+        return dict(item)
+
 
 def _event(method, path, body=None, headers=None):
     return {
@@ -479,3 +521,66 @@ def test_wrong_password_returns_explicit_error_while_unknown_email_stays_generic
     }), None))
     assert status == 401
     assert unknown["error"] == "Invalid credentials or session"
+
+
+def test_watch_pairing_flow_init_approve_poll_and_single_use(monkeypatch):
+    repository = FakeRepository()
+    monkeypatch.setattr(auth, "_dependencies", lambda: (CONFIG, repository, SECRET))
+
+    repository.users["watchadmin@gmail.com"] = {
+        "user_id": "uid-watch-admin",
+        "email": "watchadmin@gmail.com",
+        "role": "admin",
+        "status": "active",
+        "email_verified": True,
+    }
+    phone_pair = auth._issue_pair(repository.users["watchadmin@gmail.com"], repository, CONFIG, SECRET)
+
+    status, init_res = _response(auth.lambda_handler(_event("POST", "/auth/watch/pair/init"), None))
+    assert status == 201
+    code = init_res["pair_code"]
+    device_secret = init_res["device_secret"]
+
+    # Poll before approval -> pending
+    status, pending = _response(auth.lambda_handler(_event("POST", "/auth/watch/pair/poll", {
+        "pair_code": code,
+        "device_secret": device_secret,
+    }), None))
+    assert status == 200
+    assert pending["status"] == "pending"
+
+    # Approve from phone Bearer JWT (hyphenated code also accepted)
+    status, approved = _response(auth.lambda_handler(_event(
+        "POST",
+        "/auth/watch/pair/approve",
+        {"pair_code": init_res["formatted_code"]},
+        headers={"Origin": "http://localhost:5173", "Authorization": f"Bearer {phone_pair['access_token']}"},
+    ), None))
+    assert status == 200
+    assert approved["approved"] is True
+    assert approved["role"] == "admin"
+
+    # Wrong secret rejected even after approval
+    status, bad_secret = _response(auth.lambda_handler(_event("POST", "/auth/watch/pair/poll", {
+        "pair_code": code,
+        "device_secret": "wrong-secret",
+    }), None))
+    assert status == 401
+
+    # Valid poll exchanges for full admin access + refresh tokens
+    status, authorized = _response(auth.lambda_handler(_event("POST", "/auth/watch/pair/poll", {
+        "pair_code": code,
+        "device_secret": device_secret,
+    }), None))
+    assert status == 200
+    assert authorized["status"] == "authorized"
+    assert authorized["access_token"]
+    assert authorized["refresh_token"]
+    assert authorized["user"]["role"] == "admin"
+
+    # Re-polling consumed code must fail
+    status, replay = _response(auth.lambda_handler(_event("POST", "/auth/watch/pair/poll", {
+        "pair_code": code,
+        "device_secret": device_secret,
+    }), None))
+    assert status == 401

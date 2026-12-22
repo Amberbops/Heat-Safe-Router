@@ -328,3 +328,73 @@ export async function loginWithAmazonBackend(params: {
 
   return parseAuthStepPayload(await res.json(), 'amazon');
 }
+
+// ========================================================
+// Smartwatch Companion Pairing (QR / 6-Digit Pairing Code)
+// ========================================================
+
+export interface WatchPairInitResponse {
+  pair_code: string;
+  formatted_code: string;
+  device_secret: string;
+  expires_in: number;
+  poll_interval_seconds: number;
+}
+
+export async function initWatchPairing(): Promise<WatchPairInitResponse> {
+  const res = await fetch(`${API_BASE_URL}/auth/watch/pair/init`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  if (!res.ok) {
+    throw new Error(await extractApiError(res, 'Could not initialize watch pairing.'));
+  }
+  return await res.json();
+}
+
+export async function approveWatchPairing(
+  pairCode: string,
+  accessToken: string
+): Promise<{ approved: boolean; pair_code: string; email: string; role: string }> {
+  const res = await fetch(`${API_BASE_URL}/auth/watch/pair/approve`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ pair_code: pairCode.trim() }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await extractApiError(res, 'Could not link watch. Check the 6-digit code and try again.')
+    );
+  }
+  return await res.json();
+}
+
+export async function pollWatchPairing(
+  pairCode: string,
+  deviceSecret: string
+): Promise<
+  | { status: 'pending'; expires_in: number }
+  | { status: 'authorized'; user: AuthUser; tokens: AuthTokens }
+> {
+  const res = await fetch(`${API_BASE_URL}/auth/watch/pair/poll`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pair_code: pairCode, device_secret: deviceSecret }),
+  });
+  if (!res.ok) {
+    throw new Error(await extractApiError(res, 'Watch pairing expired or rejected.'));
+  }
+  const data = await res.json();
+  if (data?.status === 'pending') {
+    return { status: 'pending', expires_in: Number(data.expires_in) || 0 };
+  }
+  const parsed = parseAuthStepPayload(data, 'local');
+  if (parsed.status !== 'authenticated') {
+    throw new Error('Unexpected watch pairing response.');
+  }
+  return { status: 'authorized', user: parsed.user, tokens: parsed.tokens };
+}

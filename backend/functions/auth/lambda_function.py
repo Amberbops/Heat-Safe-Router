@@ -9,6 +9,9 @@ API Gateway REST proxy routes:
   POST /auth/refresh
   POST /auth/logout
   GET  /auth/me
+  POST /auth/watch/pair/init
+  POST /auth/watch/pair/approve
+  POST /auth/watch/pair/poll
 
 This Lambda does not decide admin permissions for business routes. Those are
 protected by the separate API Gateway Lambda authorizer.
@@ -601,6 +604,117 @@ def _refresh(body: dict, repository: AuthRepository, config: dict, secret: str) 
     }
 
 
+def _watch_pair_init(repository: AuthRepository) -> dict:
+    now = int(time.time())
+    ttl_seconds = 300
+    expires_at = now + ttl_seconds
+    device_secret = secrets.token_urlsafe(24)
+    device_secret_hash = hash_refresh_secret(device_secret)
+
+    pair_code = ""
+    for _ in range(5):
+        candidate = f"{secrets.randbelow(1_000_000):06d}"
+        try:
+            repository.create_watch_pairing(
+                pair_code=candidate,
+                device_secret_hash=device_secret_hash,
+                expires_at=expires_at,
+                now_iso=utc_iso(now),
+            )
+            pair_code = candidate
+            break
+        except InvalidSessionError:
+            continue
+
+    if not pair_code:
+        raise RuntimeError("Could not allocate watch pairing code")
+
+    return {
+        "pair_code": pair_code,
+        "formatted_code": f"{pair_code[:3]}-{pair_code[3:]}",
+        "device_secret": device_secret,
+        "expires_in": ttl_seconds,
+        "poll_interval_seconds": 3,
+    }
+
+
+def _watch_pair_approve(
+    event: dict,
+    body: dict,
+    repository: AuthRepository,
+    config: dict,
+    secret: str,
+) -> dict:
+    claims = _decode_request_access_token(event, config, secret)
+    user = repository.get_user(str(claims["email"]))
+    if (
+        not user
+        or user.get("status") != "active"
+        or user.get("user_id") != claims["sub"]
+        or user.get("role") not in {"user", "admin"}
+    ):
+        raise PermissionError("Authentication required")
+
+    raw_code = re.sub(r"[\s-]+", "", str(body.get("pair_code") or ""))
+    if not _OTP_RE.fullmatch(raw_code):
+        raise ValueError("Please enter the 6-digit watch pairing code")
+
+    now = int(time.time())
+    repository.approve_watch_pairing(
+        pair_code=raw_code,
+        user_id=str(user["user_id"]),
+        email=str(user["email"]),
+        role=str(user["role"]),
+        now_epoch=now,
+        now_iso=utc_iso(now),
+    )
+    return {
+        "approved": True,
+        "pair_code": raw_code,
+        "email": str(user["email"]),
+        "role": str(user["role"]),
+    }
+
+
+def _watch_pair_poll(body: dict, repository: AuthRepository, config: dict, secret: str) -> dict:
+    raw_code = re.sub(r"[\s-]+", "", str(body.get("pair_code") or ""))
+    device_secret = str(body.get("device_secret") or "").strip()
+    if not _OTP_RE.fullmatch(raw_code) or not device_secret:
+        raise ValueError("Valid pair_code and device_secret are required")
+
+    session = repository.get_session(f"watchpair:{raw_code}")
+    now = int(time.time())
+    if not session or int(session.get("expires_at", 0)) <= now:
+        raise InvalidSessionError
+
+    provided_hash = hash_refresh_secret(device_secret)
+    if not hmac.compare_digest(provided_hash, str(session.get("device_secret_hash") or "")):
+        raise InvalidSessionError
+
+    status = str(session.get("pair_status") or "")
+    if status == "pending":
+        return {
+            "status": "pending",
+            "expires_in": max(0, int(session.get("expires_at", 0)) - now),
+        }
+    if status != "approved":
+        raise InvalidSessionError
+
+    consumed = repository.consume_watch_pairing(
+        pair_code=raw_code,
+        device_secret_hash=provided_hash,
+        now_epoch=now,
+        now_iso=utc_iso(now),
+    )
+    user = repository.get_user(str(consumed.get("approved_email") or ""))
+    if not user or user.get("status") != "active" or user.get("role") not in {"user", "admin"}:
+        raise InvalidSessionError
+
+    pair = _issue_pair(user, repository, config, secret)
+    pair["status"] = "authorized"
+    return pair
+
+
 def lambda_handler(event, context):
     method = (event.get("httpMethod") or "").upper()
     path = event.get("path") or ""
@@ -653,6 +767,15 @@ def lambda_handler(event, context):
             if not user or user.get("status") != "active" or user.get("user_id") != claims["sub"]:
                 return response(401, {"error": "Authentication required"}, event)
             return response(200, {"user": _public_user(user)}, event)
+
+        if route == ("POST", "/auth/watch/pair/init"):
+            return response(201, _watch_pair_init(repository), event)
+
+        if route == ("POST", "/auth/watch/pair/approve"):
+            return response(200, _watch_pair_approve(event, body, repository, config, signing_secret), event)
+
+        if route == ("POST", "/auth/watch/pair/poll"):
+            return response(200, _watch_pair_poll(body, repository, config, signing_secret), event)
 
         return response(404, {"error": "Route not found"}, event)
 

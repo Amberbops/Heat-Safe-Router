@@ -240,6 +240,106 @@ class AuthRepository:
             _log_client_error("UpdateItem:HeatSafe_Sessions:revoke", exc)
             raise
 
+    def create_watch_pairing(
+        self,
+        *,
+        pair_code: str,
+        device_secret_hash: str,
+        expires_at: int,
+        now_iso: str,
+    ) -> None:
+        key_val = f"watchpair:{pair_code}"
+        try:
+            self.sessions.put_item(
+                Item={
+                    SESSION_TABLE_KEY: key_val,
+                    "session_id": key_val,
+                    "pair_status": "pending",
+                    "device_secret_hash": device_secret_hash,
+                    "expires_at": expires_at,
+                    "ttl": expires_at,
+                    "created_at": now_iso,
+                    "updated_at": now_iso,
+                    "revoked": False,
+                },
+                ConditionExpression=f"attribute_not_exists({SESSION_TABLE_KEY})",
+            )
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                raise InvalidSessionError("Pairing code collision") from exc
+            _log_client_error("PutItem:HeatSafe_Sessions:watch_pair", exc)
+            raise
+
+    def approve_watch_pairing(
+        self,
+        *,
+        pair_code: str,
+        user_id: str,
+        email: str,
+        role: str,
+        now_epoch: int,
+        now_iso: str,
+    ) -> dict:
+        key_val = f"watchpair:{pair_code}"
+        try:
+            res = self.sessions.update_item(
+                Key={SESSION_TABLE_KEY: key_val},
+                UpdateExpression=(
+                    "SET pair_status = :approved, approved_user_id = :uid, "
+                    "approved_email = :em, approved_role = :rl, updated_at = :now"
+                ),
+                ConditionExpression="pair_status = :pending AND expires_at > :epoch",
+                ExpressionAttributeValues={
+                    ":approved": "approved",
+                    ":pending": "pending",
+                    ":uid": user_id,
+                    ":em": email,
+                    ":rl": role,
+                    ":epoch": now_epoch,
+                    ":now": now_iso,
+                },
+                ReturnValues="ALL_NEW",
+            )
+            return res.get("Attributes") or {}
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                raise InvalidSessionError("Pairing code is invalid, already used, or expired") from exc
+            _log_client_error("UpdateItem:HeatSafe_Sessions:approve_watch_pair", exc)
+            raise
+
+    def consume_watch_pairing(
+        self,
+        *,
+        pair_code: str,
+        device_secret_hash: str,
+        now_epoch: int,
+        now_iso: str,
+    ) -> dict:
+        key_val = f"watchpair:{pair_code}"
+        try:
+            res = self.sessions.update_item(
+                Key={SESSION_TABLE_KEY: key_val},
+                UpdateExpression="SET pair_status = :consumed, revoked = :true, updated_at = :now",
+                ConditionExpression=(
+                    "pair_status = :approved AND device_secret_hash = :dsh AND expires_at > :epoch"
+                ),
+                ExpressionAttributeValues={
+                    ":consumed": "consumed",
+                    ":approved": "approved",
+                    ":dsh": device_secret_hash,
+                    ":epoch": now_epoch,
+                    ":true": True,
+                    ":now": now_iso,
+                },
+                ReturnValues="ALL_NEW",
+            )
+            return res.get("Attributes") or {}
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                raise InvalidSessionError("Watch pairing expired or already claimed") from exc
+            _log_client_error("UpdateItem:HeatSafe_Sessions:consume_watch_pair", exc)
+            raise
+
 
 def utc_iso(epoch: int | None = None) -> str:
     value = datetime.fromtimestamp(epoch, tz=timezone.utc) if epoch is not None else datetime.now(timezone.utc)
