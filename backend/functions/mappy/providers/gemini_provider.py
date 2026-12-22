@@ -22,7 +22,7 @@ class GeminiProvider(BaseAIProvider):
 
     def __init__(self, api_key: str = "", model_name: str = ""):
         self.api_key = api_key or os.environ.get("GEMINI_API_KEY", "")
-        self.model_name = model_name or os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+        self.model_name = model_name or os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")
         self.fallback = DeterministicProvider()
 
     def generate_agent_response(
