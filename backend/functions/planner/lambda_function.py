@@ -76,6 +76,55 @@ def api_error(status_code, code, message):
 def clamp(value, minimum=0.0, maximum=100.0):
     return max(minimum, min(maximum, value))
 
+
+def _simplify_coords(coords, max_points=45):
+    if not isinstance(coords, list) or len(coords) <= 2:
+        return [
+            [round(float(pt[0]), 5), round(float(pt[1]), 5)]
+            for pt in (coords or [])
+            if isinstance(pt, (list, tuple)) and len(pt) >= 2
+        ]
+    n = len(coords)
+    if n <= max_points:
+        indices = range(n)
+    else:
+        step = (n - 1) / float(max_points - 1)
+        indices = sorted({round(i * step) for i in range(max_points - 1)} | {0, n - 1})
+    return [
+        [round(float(coords[i][0]), 5), round(float(coords[i][1]), 5)]
+        for i in indices
+        if isinstance(coords[i], (list, tuple)) and len(coords[i]) >= 2
+    ]
+
+
+def _bearing_label(lon1, lat1, lon2, lat2):
+    dlon = math.radians(lon2 - lon1)
+    y = math.sin(dlon) * math.cos(math.radians(lat2))
+    x = (
+        math.cos(math.radians(lat1)) * math.sin(math.radians(lat2))
+        - math.sin(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.cos(dlon)
+    )
+    deg = (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
+    dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+    return dirs[int((deg + 22.5) // 45) % 8]
+
+
+def _compact_turn_steps(coords):
+    pts = _simplify_coords(coords, max_points=10)
+    steps = []
+    for idx in range(len(pts) - 1):
+        lon1, lat1 = pts[idx]
+        lon2, lat2 = pts[idx + 1]
+        dist_m = int(round(haversine_km([lon1, lat1], [lon2, lat2]) * 1000.0))
+        if dist_m > 0:
+            steps.append({
+                "lat": lat1,
+                "lon": lon1,
+                "distance_m": dist_m,
+                "bearing": _bearing_label(lon1, lat1, lon2, lat2),
+            })
+    return steps
+
 def haversine_km(point_a, point_b):
     lon1, lat1 = map(float, point_a[:2])
     lon2, lat2 = map(float, point_b[:2])
@@ -393,6 +442,7 @@ def lambda_handler(event, context):
 
         city_raw = body.get("city", query.get("city", "indore"))
         city_id = str(city_raw or "indore").strip().lower()
+        compact_mode = str(body.get("compact", query.get("compact", ""))).strip().lower() in {"1", "true", "yes"}
         city = SUPPORTED_CITIES.get(city_id)
         if city is None:
             return api_error(422, "UNSUPPORTED_CITY", "This city is not enabled for heat-safe routing.")
@@ -461,6 +511,29 @@ def lambda_handler(event, context):
                 "status": "error", "message": "Route planning succeeded, but saving the result to DynamoDB failed.",
                 "request_id": request_id, "storage": {"status": "failed", "table": DYNAMODB_TABLE_NAME},
             })
+
+        if compact_mode:
+            compact_routes = []
+            for r in routes:
+                coords = (r.get("geometry") or {}).get("coordinates") or []
+                heat = r.get("heat") or {}
+                compact_routes.append({
+                    "route_id": r["route_id"],
+                    "distance_km": r["distance_km"],
+                    "duration_min": r["duration_min"],
+                    "geometry": {"type": "LineString", "coordinates": _simplify_coords(coords, max_points=45)},
+                    "turn_steps": _compact_turn_steps(coords),
+                    "heat": {
+                        "heat_score": heat.get("heat_score", 0),
+                        "category": heat.get("category", "Moderate"),
+                        "weather_heat": heat.get("weather_heat", 0),
+                        "environmental_exposure": heat.get("environmental_exposure", 0),
+                    },
+                    "mode_scores": r.get("mode_scores", {}),
+                })
+            result["routes"] = compact_routes
+            result["compact"] = True
+            result.pop("model", None)
 
         return api_response(200, result)
 

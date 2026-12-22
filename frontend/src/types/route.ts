@@ -46,6 +46,13 @@ export interface RouteGeoJSONGeometry {
   coordinates: [number, number][]; // GeoJSON convention: [longitude, latitude]
 }
 
+export interface CompactTurnStep {
+  lat: number;
+  lon: number;
+  distance_m: number;
+  bearing: string;
+}
+
 export interface RouteAlternative {
   route_id: string;
   distance_km: number;
@@ -58,6 +65,7 @@ export interface RouteAlternative {
   breakdown?: HeatBreakdown;
   mode_scores?: ModeScores;
   geometry: RouteGeoJSONGeometry;
+  turn_steps?: CompactTurnStep[];
   summary?: string;
 }
 

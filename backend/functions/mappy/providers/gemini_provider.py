@@ -21,7 +21,17 @@ class GeminiProvider(BaseAIProvider):
     """
 
     def __init__(self, api_key: str = "", model_name: str = ""):
-        self.api_key = api_key or os.environ.get("GEMINI_API_KEY", "")
+        resolved_key = api_key or os.environ.get("GEMINI_API_KEY", "").strip()
+        if not resolved_key:
+            param_name = os.environ.get("GEMINI_API_KEY_PARAMETER", "").strip()
+            if param_name:
+                try:
+                    from backend.shared.aws.parameter_store import get_parameter_value
+                    region = os.environ.get("AWS_REGION", "us-east-1")
+                    resolved_key = get_parameter_value(param_name, region, min_bytes=10)
+                except Exception as exc:
+                    print(f"GeminiProvider SSM load skipped: {type(exc).__name__}")
+        self.api_key = resolved_key
         self.model_name = model_name or os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")
         self.fallback = DeterministicProvider()
 

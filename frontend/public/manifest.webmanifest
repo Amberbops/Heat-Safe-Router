@@ -1,0 +1,33 @@
+{
+  "name": "HeatSafe Route Planner",
+  "short_name": "HeatSafe",
+  "description": "Climate-aware pedestrian navigation, Cool Spots, and Mappy Voice AI for web and smartwatches.",
+  "start_url": "/?mode=watch",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#012619",
+  "theme_color": "#01472e",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Watch Mode",
+      "short_name": "Watch",
+      "url": "/?mode=watch",
+      "description": "Open lightweight smartwatch navigation view"
+    },
+    {
+      "name": "Desktop Planner",
+      "short_name": "Desktop",
+      "url": "/?mode=desktop",
+      "description": "Open full desktop route map and analytics"
+    }
+  ]
+}

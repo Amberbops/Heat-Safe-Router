@@ -271,3 +271,26 @@ def test_disallowed_origin_does_not_receive_allow_origin_header(monkeypatch):
     event["headers"]["Origin"] = "https://malicious.example"
     result = lambda_function.lambda_handler(event, None)
     assert "Access-Control-Allow-Origin" not in result["headers"]
+
+
+def test_public_get_spots_supports_proximity_and_compact_watch_mode(monkeypatch):
+    repository = setup_api(monkeypatch)
+    repository.spots = [
+        {"city": "indore", "spot_id": "far", "name": "Far Park", "description": "Long text", "lat": 22.75, "lon": 75.90, "image_url": "https://img/a.png"},
+        {"city": "indore", "spot_id": "near", "name": "Near Tap", "description": "Water", "lat": 22.7201, "lon": 75.8580, "logo_id": "water_station"},
+        {"city": "indore", "spot_id": "mid", "name": "Mid Shade", "description": "Shade", "lat": 22.7240, "lon": 75.8640},
+    ]
+
+    result = lambda_function.lambda_handler(
+        api_event(
+            "GET",
+            "/cool-spots",
+            query={"city": "indore", "lat": "22.7196", "lon": "75.8577", "radius_m": "1500", "limit": "2", "compact": "1"},
+        ),
+        None,
+    )
+    assert result["statusCode"] == 200
+    body = response_body(result)
+    assert [s["spot_id"] for s in body["spots"]] == ["near", "mid"]
+    assert "description" not in body["spots"][0]
+    assert "distance_m" in body["spots"][0]
