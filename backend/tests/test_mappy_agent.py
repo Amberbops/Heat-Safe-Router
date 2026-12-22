@@ -118,3 +118,15 @@ def test_all_india_rural_and_100km_validation():
     # Outside India rejected cleanly
     ok3, code3, _ = validate_location_pair(51.5074, -0.1278, 51.5150, -0.1400, "india")
     assert ok3 is False and code3 == "UNSUPPORTED_LOCATION"
+
+    # Deterministic phrasing "Can you take me to Ujjain?" extracts destination cleanly
+    dp = DeterministicProvider()
+    res = dp.generate_agent_response(
+        messages=[{"role": "user", "content": "Can you take me to Ujjain?"}],
+        available_tools=[],
+        context={"city": "india", "session_id": "test-ujjain"},
+    )
+    assert any(
+        tc.get("name") == "resolve_destination" and "ujjain" in tc["arguments"].get("query", "").lower()
+        for tc in res["tool_calls"]
+    )

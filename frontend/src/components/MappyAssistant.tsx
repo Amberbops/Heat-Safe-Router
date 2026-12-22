@@ -16,9 +16,10 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { fetchPlannedRoutes } from '../api/plannerApi';
+import { fetchPlannedRoutes, searchIndiaPlaces } from '../api/plannerApi';
 import type { CityConfig } from '../config/supportedCities';
 import type { Coordinates, PlanRouteResponse } from '../types/route';
+import { isWithinIndiaBounds } from '../utils/locationValidation';
 import { loadAllCoolSpots } from '../config/indoreCoolSpots';
 import type { CoolSpot } from '../types/coolSpot';
 
@@ -342,21 +343,18 @@ export const MappyAssistant: FC<MappyAssistantProps> = ({
         const acc = Math.round(pos.coords.accuracy || 15);
         setGpsAccuracy(acc);
 
-        const distFromIndoreKm =
-          haversineMeters(rawLat, rawLon, selectedCity.center.lat, selectedCity.center.lon) / 1000;
-
-        if (distFromIndoreKm <= 12.0) {
+        if (isWithinIndiaBounds({ lat: rawLat, lon: rawLon })) {
           const liveCoords = { lat: rawLat, lon: rawLon };
           setGpsLocation(liveCoords);
           gpsLocationRef.current = liveCoords;
           setGpsSource('live_gps');
           resolve(liveCoords);
         } else {
-          const indoreFallback = { lat: 22.7244, lon: 75.8839 };
-          setGpsLocation(indoreFallback);
-          gpsLocationRef.current = indoreFallback;
+          const fallback = { lat: selectedCity.center.lat, lon: selectedCity.center.lon };
+          setGpsLocation(fallback);
+          gpsLocationRef.current = fallback;
           setGpsSource('outside_indore_fallback');
-          resolve(indoreFallback);
+          resolve(fallback);
         }
       };
 
@@ -475,33 +473,65 @@ export const MappyAssistant: FC<MappyAssistantProps> = ({
     const cleaned = cleanSpokenDestinationQuery(rawQuery).toLowerCase();
     const fullLower = rawQuery.toLowerCase();
 
-    for (const item of INDORE_LANDMARKS) {
-      for (const kw of item.keywords) {
-        if (cleaned.includes(kw) || fullLower.includes(kw)) {
-          return { name: item.name, coords: { lat: item.lat, lon: item.lon } };
+    const gps = gpsLocationRef.current;
+    const nearIndore =
+      selectedCity.id === 'indore' ||
+      (gps
+        ? haversineMeters(gps.lat, gps.lon, 22.7196, 75.8577) / 1000 <= 45
+        : false);
+
+    if (nearIndore) {
+      for (const item of INDORE_LANDMARKS) {
+        for (const kw of item.keywords) {
+          if (cleaned.includes(kw) || fullLower.includes(kw)) {
+            return { name: item.name, coords: { lat: item.lat, lon: item.lon } };
+          }
         }
       }
     }
 
     if (!cleaned || cleaned.length < 2) return null;
 
+    // 1. Soft viewbox search biased near current GPS across India (handles rural villages, towns & cities)
     try {
-      const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
-        `${cleaned}, Indore, Madhya Pradesh, India`
-      )}`;
-      const res = await fetch(url);
+      const params = new URLSearchParams({
+        q: cleaned,
+        format: 'json',
+        countrycodes: 'in',
+        limit: '1',
+      });
+      if (gps) {
+        params.set(
+          'viewbox',
+          `${gps.lon - 0.5},${gps.lat + 0.5},${gps.lon + 0.5},${gps.lat - 0.5}`
+        );
+        params.set('bounded', '0');
+      }
+      const res = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`);
       const data = await res.json();
       if (Array.isArray(data) && data.length > 0) {
-        return {
-          name: String(data[0].display_name).split(',')[0],
-          coords: {
-            lat: Number(Number(data[0].lat).toFixed(5)),
-            lon: Number(Number(data[0].lon).toFixed(5)),
-          },
+        const coords = {
+          lat: Number(Number(data[0].lat).toFixed(5)),
+          lon: Number(Number(data[0].lon).toFixed(5)),
         };
+        if (isWithinIndiaBounds(coords)) {
+          return {
+            name: String(data[0].display_name).split(',')[0],
+            coords,
+          };
+        }
       }
     } catch {
-      // Ignore network error
+      // Ignore and try general pan-India search
+    }
+
+    // 2. Fallback general pan-India Nominatim lookup
+    const hits = await searchIndiaPlaces(cleaned);
+    for (const hit of hits) {
+      const coords = { lat: hit.lat, lon: hit.lon };
+      if (isWithinIndiaBounds(coords)) {
+        return { name: hit.name, coords };
+      }
     }
     return null;
   };
@@ -655,9 +685,7 @@ export const MappyAssistant: FC<MappyAssistantProps> = ({
         (pos) => {
           const lat = pos.coords.latitude;
           const lon = pos.coords.longitude;
-          const distFromIndoreKm =
-            haversineMeters(lat, lon, selectedCity.center.lat, selectedCity.center.lon) / 1000;
-          if (distFromIndoreKm <= 12) {
+          if (isWithinIndiaBounds({ lat, lon })) {
             const coords = { lat: Number(lat.toFixed(5)), lon: Number(lon.toFixed(5)) };
             setGpsLocation(coords);
             gpsLocationRef.current = coords;
@@ -838,17 +866,20 @@ export const MappyAssistant: FC<MappyAssistantProps> = ({
         environmental_exposure: r.environmental_exposure,
       })) || [];
 
-    const systemPrompt = `You are Mappy, an intelligent voice navigation companion for Heat-Safe Router in Indore, India.
+    const systemPrompt = `You are Mappy, an intelligent voice navigation companion for Heat-Safe Router covering ALL OF INDIA (cities, towns, and rural villages wherever a walkable or trail PathExists, up to 100 km).
+IMPORTANT COVERAGE RULES:
+- Never reject a destination for being outside Indore or in another city, town, or rural area in India (e.g. Ujjain, Sehore, Bhopal, Delhi, rural villages, etc.). Always emit action="plan_route" with destination_query set to the place name so the backend checks real OSM PathExists and distance limits.
 LIVE APP TELEMETRY:
+- Active Coverage Mode: ${selectedCity.label}
 - User Live GPS Origin: ${
       gpsLocationRef.current
         ? `${gpsLocationRef.current.lat},${gpsLocationRef.current.lon}`
-        : '22.6973, 75.8626'
+        : `${selectedCity.center.lat}, ${selectedCity.center.lon}`
     }
 - Active Destination: ${activeDest ? activeDest.name : 'None yet'}
-- Current Indore Weather (Open-Meteo): ${
+- Current Weather (Open-Meteo): ${
       currentPlan?.weather
-        ? `${currentPlan.weather.temperature_c}°C, ${currentPlan.weather.relative_humidity}\% humidity, wind${currentPlan.weather.wind_speed_kmh} km/h`
+        ? `${currentPlan.weather.temperature_c}°C, ${currentPlan.weather.relative_humidity}\% humidity, wind ${currentPlan.weather.wind_speed_kmh} km/h`
         : 'Fetched upon route calculation'
     }
 - Loaded Walking Routes: ${JSON.stringify(routesDetailed)}
@@ -858,7 +889,7 @@ LIVE APP TELEMETRY:
 Return ONLY a valid JSON object with these keys:
 {
   "action": "plan_route" | "select_route" | "start_navigation" | "stop_navigation" | "reroute" | "answer_only",
-  "destination_query": "clean place name in Indore if action is plan_route (e.g. 'Rajwada', 'Devi Ahilyabai Holkar Airport'), else ''",
+  "destination_query": "clean place, town, village, or landmark name in India if action is plan_route (e.g. 'Ujjain', 'Sehore', 'Rajwada', 'Connaught Place'), else ''",
   "route_preference": "heat_safe" | "optimal" | "shortest" | "route-1" | "route-2" | "route-3" | "",
   "detailed_reply": "Detailed, helpful on-screen response with exact route numbers, distances, temperatures, and heat scores.",
   "spoken_summary": "A short, punchy 1-sentence spoken voice summary (MAX 20 words) that sounds like a natural human friend speaking out loud."
@@ -906,10 +937,10 @@ Return ONLY a valid JSON object with these keys:
       if (!resolved) {
         appendMessage(
           'assistant',
-          `I heard you want to head to "${queryToUse}", but I couldn't pinpoint that spot inside our Indore service area. Try Devi Ahilyabai Holkar Airport, Rajwada, Sarafa Bazaar, Bhawarkuan, or 56 Dukan!`,
+          `I heard you want to head to "${queryToUse}", but I couldn't pinpoint that place in India. Try including the town, district, or state name (for example, "Ujjain, Madhya Pradesh").`,
           true,
           'gemini',
-          `I couldn't find ${queryToUse} in Indore. Try Rajwada, Sarafa, or the Airport!`,
+          `I couldn't find ${queryToUse} in India. Try adding the town or district name!`,
           modelUsed
         );
         return true;
@@ -1092,14 +1123,14 @@ Return ONLY a valid JSON object with these keys:
       .join(' • ');
 
     return {
-      detailed: `Live Indore weather is ${w.temperature_c.toFixed(1)}°C (${
+      detailed: `Live weather is ${w.temperature_c.toFixed(1)}°C (${
         w.relative_humidity
       }% humidity, ${w.wind_speed_kmh.toFixed(
         1
       )} km/h wind). Route Breakdown: ${routeSummaries}. Top Heat-Safe Pick: ${bestId}.`,
       spoken: `It's ${w.temperature_c.toFixed(
         1
-      )} degrees in Indore right now. ${bestId} is your coolest choice with a ${
+      )} degrees right now. ${bestId} is your coolest choice with a ${
         bestRoute.heat_score
       } heat score.`,
     };
@@ -1209,10 +1240,10 @@ Return ONLY a valid JSON object with these keys:
           'assistant',
           `I couldn't find a place matching "${cleanSpokenDestinationQuery(
             text
-          )}" in Indore. Try Devi Ahilyabai Holkar Airport, Rajwada, Sarafa Bazaar, Bhawarkuan, or 56 Dukan!`,
+          )}" across India. Try adding the town, district, or state name!`,
           true,
           'smart-local',
-          `I couldn't find that place in Indore. Try Rajwada, Sarafa, or the Airport.`
+          `I couldn't find that place in India. Try adding the town or district.`
         );
         return;
       }
@@ -1693,7 +1724,7 @@ Return ONLY a valid JSON object with these keys:
                     (
                     {gpsSource === 'live_gps'
                       ? `Live GPS ±${gpsAccuracy}m`
-                      : 'Indore Pilot Anchor'}
+                      : 'All-India Anchor'}
                     )
                   </span>
                 </span>

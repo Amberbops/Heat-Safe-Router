@@ -10,7 +10,7 @@ class DeterministicProvider(BaseAIProvider):
     """
 
     DESTINATION_PATTERNS = [
-        r"(?:route|way|walk|path|go|navigate|directions?)\s+(?:from\s+here\s+)?to\s+([a-zA-Z0-9\s,_-]+)",
+        r"(?:route|way|walk|path|go|navigate|directions?|take|bring|head|guide|lead)\s+(?:me\s+)?(?:from\s+here\s+)?to\s+([a-zA-Z0-9\s,_-]+)",
         r"to\s+([a-zA-Z0-9\s,_-]+?)\s+from\s+(?:here|my\s+current\s+location|current\s+location)",
         r"reach\s+([a-zA-Z0-9\s,_-]+)",
     ]
