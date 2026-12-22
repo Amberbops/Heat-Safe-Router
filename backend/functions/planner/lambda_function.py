@@ -21,6 +21,7 @@ route_plans_table = dynamodb.Table(DYNAMODB_TABLE_NAME)
 
 WEATHER_URL = os.environ.get("WEATHER_API_URL", "https://api.open-meteo.com/v1/forecast")
 ROUTING_URL = "https://api.heigit.org/openrouteservice/v2/directions/foot-walking/geojson"
+HIKING_ROUTING_URL = "https://api.heigit.org/openrouteservice/v2/directions/foot-hiking/geojson"
 
 # ============================================================
 # Type & JSON Serialization Helpers
@@ -135,19 +136,48 @@ def haversine_km(point_a, point_b):
          * math.sin(lon_delta / 2) ** 2)
     return 2 * 6371.0 * math.asin(min(1.0, math.sqrt(a)))
 
+INDIA_BOUNDS = {
+    "min_lat": 6.5,
+    "max_lat": 37.6,
+    "min_lon": 68.1,
+    "max_lon": 97.4,
+}
+MAX_PEDESTRIAN_DISTANCE_KM = 100.0
+RURAL_SNAP_RADIUS_M = 2000
+
 SUPPORTED_CITIES = {
+    "india": {
+        "id": "india", "name": "All India (Urban & Rural)",
+        "center": [22.9734, 78.6569],
+        "radius_km": 3500.0,
+    },
     "indore": {
         "id": "indore", "name": "Indore",
         "center": [22.7196, 75.8577],
-        "radius_km": 14.0,
+        "radius_km": 3500.0,
     },
+    "bhopal": {"id": "bhopal", "name": "Bhopal", "center": [23.2599, 77.4126], "radius_km": 3500.0},
+    "delhi": {"id": "delhi", "name": "Delhi NCR", "center": [28.6139, 77.2090], "radius_km": 3500.0},
+    "mumbai": {"id": "mumbai", "name": "Mumbai", "center": [19.0760, 72.8777], "radius_km": 3500.0},
+    "bengaluru": {"id": "bengaluru", "name": "Bengaluru", "center": [12.9716, 77.5946], "radius_km": 3500.0},
+    "chennai": {"id": "chennai", "name": "Chennai", "center": [13.0827, 80.2707], "radius_km": 3500.0},
+    "kolkata": {"id": "kolkata", "name": "Kolkata", "center": [22.5726, 88.3639], "radius_km": 3500.0},
+    "hyderabad": {"id": "hyderabad", "name": "Hyderabad", "center": [17.3850, 78.4867], "radius_km": 3500.0},
+    "jaipur": {"id": "jaipur", "name": "Jaipur", "center": [26.9124, 75.7873], "radius_km": 3500.0},
+    "pune": {"id": "pune", "name": "Pune", "center": [18.5204, 73.8567], "radius_km": 3500.0},
+    "ahmedabad": {"id": "ahmedabad", "name": "Ahmedabad", "center": [23.0225, 72.5714], "radius_km": 3500.0},
 }
 
-def location_supported(latitude, longitude, city):
-    return haversine_km(
-        [longitude, latitude],
-        [city["center"][1], city["center"][0]],
-    ) <= city["radius_km"]
+
+def location_in_india(latitude, longitude):
+    return (
+        INDIA_BOUNDS["min_lat"] <= latitude <= INDIA_BOUNDS["max_lat"]
+        and INDIA_BOUNDS["min_lon"] <= longitude <= INDIA_BOUNDS["max_lon"]
+    )
+
+
+def location_supported(latitude, longitude, city=None):
+    return location_in_india(latitude, longitude)
 
 def get_json(url, headers=None):
     request = urllib.request.Request(url, headers=headers or {})
@@ -375,14 +405,72 @@ def rank_routes(routes):
         }
     return recommendations
 
+def resolve_routes_with_profile(origin_lat, origin_lon, destination_lat, destination_lon):
+    """
+    Resolve walkable or trail paths across urban and rural India using HeiGIT ORS.
+    Checks PathExists via:
+      1) foot-walking with up to 3 alternatives + 2 km rural road snap
+      2) foot-walking single path + 2 km snap (rural single-corridor / >25 km walks)
+      3) foot-hiking single path + 2 km snap (unpaved rural tracks, bund paths, trails)
+    """
+    headers = {"Authorization": HEIGIT_API_KEY}
+    coords = [[origin_lon, origin_lat], [destination_lon, destination_lat]]
+    attempts = [
+        (
+            "foot-walking",
+            ROUTING_URL,
+            {
+                "coordinates": coords,
+                "alternative_routes": {"target_count": 3, "share_factor": 0.8, "weight_factor": 1.5},
+                "extra_info": ["surface", "waytype"],
+                "radiuses": [RURAL_SNAP_RADIUS_M, RURAL_SNAP_RADIUS_M],
+            },
+        ),
+        (
+            "foot-walking",
+            ROUTING_URL,
+            {
+                "coordinates": coords,
+                "extra_info": ["surface", "waytype"],
+                "radiuses": [RURAL_SNAP_RADIUS_M, RURAL_SNAP_RADIUS_M],
+            },
+        ),
+        (
+            "foot-hiking",
+            HIKING_ROUTING_URL,
+            {
+                "coordinates": coords,
+                "extra_info": ["surface", "waytype"],
+                "radiuses": [RURAL_SNAP_RADIUS_M, RURAL_SNAP_RADIUS_M],
+            },
+        ),
+    ]
+
+    last_http_error = None
+    for profile, url, payload in attempts:
+        try:
+            response = post_json(url, payload, headers)
+            features = response.get("features") or []
+            if features:
+                return features, profile
+        except urllib.error.HTTPError as err:
+            last_http_error = err
+            if err.code in (401, 403, 429):
+                raise
+            continue
+        except urllib.error.URLError:
+            continue
+
+    if last_http_error is not None:
+        return [], None
+    return [], None
+
+
 def get_routes(origin_lat, origin_lon, destination_lat, destination_lon):
-    payload = {
-        "coordinates": [[origin_lon, origin_lat], [destination_lon, destination_lat]],
-        "alternative_routes": {"target_count": 3, "share_factor": 0.8, "weight_factor": 1.5},
-        "extra_info": ["surface", "waytype"]
-    }
-    response = post_json(ROUTING_URL, payload, {"Authorization": HEIGIT_API_KEY})
-    return response.get("features", [])
+    features, _ = resolve_routes_with_profile(
+        origin_lat, origin_lon, destination_lat, destination_lon
+    )
+    return features
 
 # ============================================================
 # Main Lambda Handler
@@ -440,27 +528,41 @@ def lambda_handler(event, context):
         if not (-90 <= origin_lat <= 90 and -180 <= origin_lon <= 180 and -90 <= destination_lat <= 90 and -180 <= destination_lon <= 180):
             return api_response(400, {"status": "error", "message": "Invalid coordinate range."})
 
-        city_raw = body.get("city", query.get("city", "indore"))
-        city_id = str(city_raw or "indore").strip().lower()
+        city_raw = body.get("city", query.get("city", "india"))
+        city_id = str(city_raw or "india").strip().lower()
         compact_mode = str(body.get("compact", query.get("compact", ""))).strip().lower() in {"1", "true", "yes"}
-        city = SUPPORTED_CITIES.get(city_id)
-        if city is None:
-            return api_error(422, "UNSUPPORTED_CITY", "This city is not enabled for heat-safe routing.")
+        if city_id in ("all", "all-india"):
+            city_id = "india"
+        city = SUPPORTED_CITIES.get(city_id) or SUPPORTED_CITIES["india"]
 
-        if not location_supported(origin_lat, origin_lon, city):
-            return api_error(422, "UNSUPPORTED_LOCATION", f"Origin is outside the supported {city['name']} area.")
-        if not location_supported(destination_lat, destination_lon, city):
-            return api_error(422, "UNSUPPORTED_LOCATION", f"Destination is outside the supported {city['name']} area.")
-        if haversine_km([origin_lon, origin_lat], [destination_lon, destination_lat]) < 0.01:
+        if not location_in_india(origin_lat, origin_lon):
+            return api_error(422, "UNSUPPORTED_LOCATION", "Origin is outside the supported All-India coverage area.")
+        if not location_in_india(destination_lat, destination_lon):
+            return api_error(422, "UNSUPPORTED_LOCATION", "Destination is outside the supported All-India coverage area.")
+
+        straight_km = haversine_km([origin_lon, origin_lat], [destination_lon, destination_lat])
+        if straight_km < 0.01:
             return api_error(400, "POINTS_TOO_CLOSE", "Origin and destination must be at least 10 metres apart.")
+        if straight_km > MAX_PEDESTRIAN_DISTANCE_KM:
+            return api_error(
+                422,
+                "ROUTE_TOO_LONG",
+                f"Distance ({round(straight_km, 1)} km) exceeds the 100 km pedestrian routing limit.",
+            )
 
         request_id = f"req-{uuid.uuid4()}"
         created_at = datetime.now(timezone.utc).isoformat()
 
         weather = get_weather(origin_lat, origin_lon)
-        route_features = get_routes(origin_lat, origin_lon, destination_lat, destination_lon)
+        route_features, routing_profile = resolve_routes_with_profile(
+            origin_lat, origin_lon, destination_lat, destination_lon
+        )
         if not route_features:
-            return api_error(422, "NO_WALKING_ROUTE", "No walkable route was found between these locations.")
+            return api_error(
+                422,
+                "NO_WALKING_ROUTE",
+                "No walkable or trail path exists between these locations (PathExists = false).",
+            )
 
         routes = []
         for index, feature in enumerate(route_features):
@@ -487,7 +589,10 @@ def lambda_handler(event, context):
         }
 
         result = {
-            "city": {"id": city_id, "name": city["name"]},
+            "city": {"id": city["id"], "name": city["name"]},
+            "coverage": "all-india",
+            "path_exists": True,
+            "routing_profile": routing_profile or "foot-walking",
             "status": "ok", "request_id": request_id,
             "origin": {"latitude": origin_lat, "longitude": origin_lon},
             "destination": {"latitude": destination_lat, "longitude": destination_lon},

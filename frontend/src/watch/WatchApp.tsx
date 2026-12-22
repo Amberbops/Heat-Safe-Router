@@ -11,9 +11,11 @@ import {
   fetchLiveUvIndex,
   fetchNearbyCoolSpotsCompact,
   fetchPlannedRoutes,
+  searchIndiaPlaces,
   sendMappyTurn,
   submitCoolSpotRequest,
   updateSpotRequestStatus,
+  type IndiaPlaceResult,
   type WatchMappyTurnResult,
 } from '../api/plannerApi';
 import { SUPPORTED_CITIES } from '../config/supportedCities';
@@ -55,14 +57,15 @@ interface QueuedSpotNomination {
 }
 
 const OFFLINE_SPOT_QUEUE_KEY = 'heatsafe_watch_spot_queue';
-const INDORE_CENTER: Coordinates = SUPPORTED_CITIES.indore.center;
+const DEFAULT_INDIA_ORIGIN: Coordinates = SUPPORTED_CITIES.india.defaultOrigin;
 
 const DEST_PRESETS: PresetDest[] = [
-  { id: 'rajwada', label: 'Rajwada Palace', coords: { lat: 22.7186, lon: 75.8557 } },
-  { id: '56dukan', label: '56 Dukan', coords: { lat: 22.7244, lon: 75.8839 } },
-  { id: 'sarafa', label: 'Sarafa Bazaar', coords: { lat: 22.7168, lon: 75.8535 } },
-  { id: 'lalbagh', label: 'Lal Bagh Park', coords: { lat: 22.7024, lon: 75.8473 } },
-  { id: 'ietdavv', label: 'IET-DAVV', coords: { lat: 22.6811, lon: 75.8809 } },
+  { id: 'rajwada', label: 'Rajwada Palace, Indore', coords: { lat: 22.7186, lon: 75.8557 } },
+  { id: '56dukan', label: '56 Dukan, Indore', coords: { lat: 22.7244, lon: 75.8839 } },
+  { id: 'sehore', label: 'Sehore Town (Rural MP)', coords: { lat: 23.2032, lon: 77.0844 } },
+  { id: 'delhi_cp', label: 'Connaught Place, Delhi', coords: { lat: 28.6315, lon: 77.2167 } },
+  { id: 'mumbai_marine', label: 'Marine Drive, Mumbai', coords: { lat: 18.9438, lon: 72.8235 } },
+  { id: 'bengaluru_cubbon', label: 'Cubbon Park, Bengaluru', coords: { lat: 12.9763, lon: 77.5929 } },
 ];
 
 function haversineMeters(a: Coordinates, b: Coordinates): number {
@@ -148,9 +151,9 @@ export function WatchApp({ onSwitchToDesktop }: WatchAppProps) {
 
   // Authenticated watch state
   const [tab, setTab] = useState<WatchTab>('heat');
-  const [gps, setGps] = useState<Coordinates>(INDORE_CENTER);
+  const [gps, setGps] = useState<Coordinates>(DEFAULT_INDIA_ORIGIN);
   const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
-  const [gpsStatus, setGpsStatus] = useState<string>('GPS standby (Indore default)');
+  const [gpsStatus, setGpsStatus] = useState<string>('GPS standby (All-India ready)');
   const [isVisible, setIsVisible] = useState<boolean>(
     typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'
   );
@@ -162,6 +165,9 @@ export function WatchApp({ onSwitchToDesktop }: WatchAppProps) {
   // Planning & vector navigation state
   const [destLabel, setDestLabel] = useState<string>(DEST_PRESETS[0].label);
   const [destCoords, setDestCoords] = useState<Coordinates>(DEST_PRESETS[0].coords);
+  const [placeQuery, setPlaceQuery] = useState<string>('');
+  const [placeMatches, setPlaceMatches] = useState<IndiaPlaceResult[]>([]);
+  const [placeSearchBusy, setPlaceSearchBusy] = useState<boolean>(false);
   const [mode, setMode] = useState<RecommendationMode>('heat_safe');
   const [planResult, setPlanResult] = useState<PlanRouteResponse | null>(null);
   const [activeRouteId, setActiveRouteId] = useState<string>('');
@@ -284,7 +290,7 @@ export function WatchApp({ onSwitchToDesktop }: WatchAppProps) {
         setGpsStatus(`GPS locked (+/-${Math.round(pos.coords.accuracy)}m)`);
       },
       () => {
-        setGpsStatus('Using Indore center (GPS permission denied)');
+        setGpsStatus('Default pin active (GPS permission denied)');
       },
       { enableHighAccuracy: navActive, timeout: 6000, maximumAge: navActive ? 3000 : 12000 }
     );
@@ -336,10 +342,10 @@ export function WatchApp({ onSwitchToDesktop }: WatchAppProps) {
     try {
       const [spots, reqs] = await Promise.all([
         fetchNearbyCoolSpotsCompact({
-          city: 'indore',
+          city: 'india',
           lat: gps.lat,
           lon: gps.lon,
-          radiusM: 6000,
+          radiusM: 25000,
           limit: 8,
         }),
         fetchCoolSpotRequests(accessToken || undefined, role),
@@ -401,7 +407,7 @@ export function WatchApp({ onSwitchToDesktop }: WatchAppProps) {
       setPlanError(null);
       try {
         const res = await fetchPlannedRoutes({
-          city: 'indore',
+          city: 'india',
           originLat: gps.lat,
           originLon: gps.lon,
           destLat: targetCoords.lat,
@@ -465,7 +471,7 @@ export function WatchApp({ onSwitchToDesktop }: WatchAppProps) {
   const handleNominateHere = async () => {
     if (!user?.email) return;
     const payload = {
-      city: 'indore',
+      city: 'india',
       user_email: user.email,
       suggested_name: newSpotName.trim() || 'Watch Shaded Spot',
       message: `Marked from Watch Mode near ${gps.lat.toFixed(4)}, ${gps.lon.toFixed(4)}`,
@@ -517,7 +523,7 @@ export function WatchApp({ onSwitchToDesktop }: WatchAppProps) {
     try {
       const result = await sendMappyTurn({
         message: clean,
-        city: 'indore',
+        city: 'india',
         location: { latitude: gps.lat, longitude: gps.lon },
         accessToken: accessToken || undefined,
         compact: true,
@@ -879,7 +885,7 @@ export function WatchApp({ onSwitchToDesktop }: WatchAppProps) {
         {/* 1. HEAT TELEMETRY GLANCE */}
         {tab === 'heat' && (
           <div className="watch-card watch-card-center">
-            <span className="watch-label">INDORE THERMAL GLANCE</span>
+            <span className="watch-label">ALL-INDIA THERMAL GLANCE</span>
             <div className="watch-hero-metric">
               {weather ? `${Math.round(weather.temperature_c)}°C` : '--°C'}
             </div>
@@ -928,11 +934,58 @@ export function WatchApp({ onSwitchToDesktop }: WatchAppProps) {
         {/* 2. ROUTE PLANNER */}
         {tab === 'plan' && (
           <div className="watch-card">
-            <span className="watch-label">DESTINATION (INDORE)</span>
+            <span className="watch-label">SEARCH VILLAGE / PLACE (INDIA)</span>
+            <div style={{ display: 'flex', gap: '5px' }}>
+              <input
+                type="text"
+                className="watch-input"
+                placeholder="Town, village, landmark..."
+                value={placeQuery}
+                onChange={(e) => setPlaceQuery(e.target.value)}
+              />
+              <button
+                type="button"
+                className="watch-btn"
+                style={{ width: 'auto', minWidth: '52px', minHeight: '36px' }}
+                disabled={placeSearchBusy || placeQuery.trim().length < 2}
+                onClick={async () => {
+                  setPlaceSearchBusy(true);
+                  try {
+                    const hits = await searchIndiaPlaces(placeQuery);
+                    setPlaceMatches(hits.slice(0, 3));
+                  } finally {
+                    setPlaceSearchBusy(false);
+                  }
+                }}
+              >
+                {placeSearchBusy ? '...' : 'GO'}
+              </button>
+            </div>
+            {placeMatches.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                {placeMatches.map((m, idx) => (
+                  <button
+                    key={`${m.lat}-${m.lon}-${idx}`}
+                    type="button"
+                    className="watch-list-item"
+                    onClick={() => {
+                      setDestLabel(m.name);
+                      setDestCoords({ lat: m.lat, lon: m.lon });
+                      setPlaceMatches([]);
+                    }}
+                  >
+                    <strong style={{ fontSize: '11px' }}>{m.name}</strong>
+                    <span className="watch-subtext">{m.display_name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <span className="watch-label">DESTINATION PRESETS / SELECTED</span>
             <select
               aria-label="Destination preset"
               className="watch-input"
-              value={destLabel}
+              value={DEST_PRESETS.some((p) => p.label === destLabel) ? destLabel : '__custom__'}
               onChange={(e) => {
                 const chosen = DEST_PRESETS.find((p) => p.label === e.target.value);
                 if (chosen) {
@@ -941,6 +994,9 @@ export function WatchApp({ onSwitchToDesktop }: WatchAppProps) {
                 }
               }}
             >
+              {!DEST_PRESETS.some((p) => p.label === destLabel) && (
+                <option value="__custom__">{destLabel}</option>
+              )}
               {DEST_PRESETS.map((p) => (
                 <option key={p.id} value={p.label}>
                   {p.label}

@@ -58,6 +58,18 @@ class CoolSpotsRepository:
             kwargs["ExclusiveStartKey"] = last_key
         return items
 
+    def list_all_spots(self) -> list[dict]:
+        items: list[dict] = []
+        kwargs: dict = {}
+        while True:
+            result = self.spots.scan(**kwargs)
+            items.extend(result.get("Items", []))
+            last_key = result.get("LastEvaluatedKey")
+            if not last_key:
+                break
+            kwargs["ExclusiveStartKey"] = last_key
+        return items
+
     def get_spot(self, city: str, spot_id: str) -> dict | None:
         result = self.spots.get_item(Key={"spot_id": spot_id}, ConsistentRead=True)
         item = result.get("Item")

@@ -5,8 +5,10 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 from backend.functions.planner.lambda_function import (
+    MAX_PEDESTRIAN_DISTANCE_KM,
     SUPPORTED_CITIES,
     haversine_km,
+    location_in_india,
     location_supported,
 )
 
@@ -35,7 +37,7 @@ MAPPY_TOOL_DECLARATIONS: List[Dict[str, Any]] = [
     },
     {
         "name": "resolve_destination",
-        "description": "Resolve a destination name or landmark into geographical coordinates within the supported city.",
+        "description": "Resolve a destination name, village, town, or landmark into geographical coordinates anywhere in India.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
@@ -47,7 +49,7 @@ MAPPY_TOOL_DECLARATIONS: List[Dict[str, Any]] = [
     },
     {
         "name": "validate_location",
-        "description": "Validate that origin and destination coordinates lie inside the city's supported service radius.",
+        "description": "Validate that origin and destination coordinates lie inside India and within the 100 km walking limit.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
@@ -121,58 +123,113 @@ MAPPY_TOOL_DECLARATIONS: List[Dict[str, Any]] = [
 ]
 
 
-def resolve_destination(query: str, city_id: str = "indore") -> Optional[Dict[str, Any]]:
-    if not query or not isinstance(query, str):
-        return None
+def _query_nominatim_india(
+    query: str,
+    current_location: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    params_dict: Dict[str, Any] = {
+        "q": query,
+        "format": "json",
+        "countrycodes": "in",
+        "limit": 1,
+    }
+    if (
+        current_location
+        and "latitude" in current_location
+        and "longitude" in current_location
+    ):
+        try:
+            clat = float(current_location["latitude"])
+            clon = float(current_location["longitude"])
+            # Soft ~50 km viewbox preference around user's GPS for rural landmarks/villages
+            params_dict["viewbox"] = f"{clon - 0.5},{clat + 0.5},{clon + 0.5},{clat - 0.5}"
+            params_dict["bounded"] = 0
+        except (TypeError, ValueError):
+            pass
 
-    clean_q = query.strip().lower()
-    city = SUPPORTED_CITIES.get(city_id.lower())
-    if not city:
-        return None
-
-    for key, info in INDORE_LANDMARKS.items():
-        if key in clean_q or clean_q in key:
-            return {
-                "name": info["name"],
-                "latitude": info["lat"],
-                "longitude": info["lon"],
-                "source": "curated_landmark",
-            }
-
-    search_q = f"{query.strip()}, {city['name']}, India"
-    params = urllib.parse.urlencode({"q": search_q, "format": "json", "limit": 1})
+    params = urllib.parse.urlencode(params_dict)
     url = f"https://nominatim.openstreetmap.org/search?{params}"
     req = urllib.request.Request(url, headers={"User-Agent": "HeatSafeRouter-Mappy/1.0"})
     try:
         with urllib.request.urlopen(req, timeout=8) as resp:
             results = json.loads(resp.read().decode("utf-8"))
             if results:
-                return {
-                    "name": results[0].get("display_name", query.strip()).split(",")[0],
-                    "latitude": round(float(results[0]["lat"]), 5),
-                    "longitude": round(float(results[0]["lon"]), 5),
-                    "source": "nominatim_osm",
-                }
+                lat = round(float(results[0]["lat"]), 5)
+                lon = round(float(results[0]["lon"]), 5)
+                if location_in_india(lat, lon):
+                    return {
+                        "name": results[0].get("display_name", query.strip()).split(",")[0],
+                        "latitude": lat,
+                        "longitude": lon,
+                        "source": "nominatim_osm",
+                    }
     except Exception as exc:
         print("Nominatim lookup error:", str(exc))
-
     return None
 
 
+def resolve_destination(
+    query: str,
+    city_id: str = "india",
+    current_location: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    if not query or not isinstance(query, str):
+        return None
+
+    clean_q = query.strip().lower()
+    normalized_city = (city_id or "india").strip().lower()
+
+    # Check curated Indore landmarks when near Indore or when in Indore preset
+    near_indore = normalized_city == "indore"
+    if current_location and "latitude" in current_location and "longitude" in current_location:
+        try:
+            if haversine_km(
+                [float(current_location["longitude"]), float(current_location["latitude"])],
+                [75.8577, 22.7196],
+            ) <= 45.0:
+                near_indore = True
+        except (TypeError, ValueError):
+            pass
+
+    if near_indore or normalized_city in ("india", "all", "all-india"):
+        for key, info in INDORE_LANDMARKS.items():
+            if key in clean_q or clean_q in key:
+                return {
+                    "name": info["name"],
+                    "latitude": info["lat"],
+                    "longitude": info["lon"],
+                    "source": "curated_landmark",
+                }
+
+    city = SUPPORTED_CITIES.get(normalized_city)
+    if city and normalized_city not in ("india", "all", "all-india"):
+        scoped = _query_nominatim_india(f"{query.strip()}, {city['name']}, India", current_location)
+        if scoped:
+            return scoped
+
+    return _query_nominatim_india(f"{query.strip()}, India", current_location) or _query_nominatim_india(
+        query.strip(), current_location
+    )
+
+
 def validate_location_pair(
-    origin_lat: float, origin_lon: float, dest_lat: float, dest_lon: float, city_id: str = "indore"
+    origin_lat: float, origin_lon: float, dest_lat: float, dest_lon: float, city_id: str = "india"
 ) -> Tuple[bool, Optional[str], Optional[str]]:
-    city = SUPPORTED_CITIES.get(city_id.lower())
-    if not city:
-        return False, "UNSUPPORTED_CITY", f"City '{city_id}' is not supported."
     if not all(math.isfinite(v) for v in (origin_lat, origin_lon, dest_lat, dest_lon)):
         return False, "INVALID_COORDINATES", "Coordinates must be finite numbers."
-    if not location_supported(origin_lat, origin_lon, city):
-        return False, "UNSUPPORTED_LOCATION", f"Origin is outside the supported {city['name']} area."
-    if not location_supported(dest_lat, dest_lon, city):
-        return False, "UNSUPPORTED_LOCATION", f"Destination is outside the supported {city['name']} area."
-    if haversine_km([origin_lon, origin_lat], [destination_lon := dest_lon, destination_lat := dest_lat]) < 0.01:
+    if not location_in_india(origin_lat, origin_lon):
+        return False, "UNSUPPORTED_LOCATION", "Origin is outside the supported All-India coverage area."
+    if not location_in_india(dest_lat, dest_lon):
+        return False, "UNSUPPORTED_LOCATION", "Destination is outside the supported All-India coverage area."
+    straight_km = haversine_km([origin_lon, origin_lat], [dest_lon, dest_lat])
+    if straight_km < 0.01:
         return False, "POINTS_TOO_CLOSE", "Origin and destination must be at least 10 metres apart."
+    if straight_km > MAX_PEDESTRIAN_DISTANCE_KM:
+        return (
+            False,
+            "ROUTE_TOO_LONG",
+            f"Distance ({round(straight_km, 1)} km) exceeds the 100 km pedestrian routing limit.",
+        )
     return True, None, None
 
 

@@ -57,7 +57,7 @@ class GeminiProvider(BaseAIProvider):
                 contents.append({"role": role, "parts": [{"text": text}]})
 
         ctx_line = (
-            f"Context: city={context.get('city', 'indore')}, "
+            f"Context: region={context.get('city', 'india')}, "
             f"has_gps={bool(context.get('current_location'))}, "
             f"session_id={context.get('session_id', 'none')}"
         )
