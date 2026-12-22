@@ -161,6 +161,7 @@ const INDORE_LANDMARKS: Array<{
 ];
 
 const ACTIVE_GEMINI_MODELS = [
+  'gemini-4-hydrogen',
   'gemini-3.8-flash',
   'gemini-3.6-flash',
   'gemini-3.5-flash-lite',
@@ -258,7 +259,10 @@ export const MappyAssistant: FC<MappyAssistantProps> = ({
   const [showKeyModal, setShowKeyModal] = useState<boolean>(false);
   const [tempKeyInput, setTempKeyInput] = useState<string>(savedKey);
   const [lastApiError, setLastApiError] = useState<string | null>(null);
-  const [activeModelId, setActiveModelId] = useState<string>('gemini-3.8-flash');
+  const envModel = (import.meta.env.VITE_GEMINI_MODEL || '').trim();
+  const [activeModelId, setActiveModelId] = useState<string>(
+    ACTIVE_GEMINI_MODELS.includes(envModel) ? envModel : 'gemini-4-hydrogen'
+  );
 
   const geminiApiKey = (savedKey || envKey).trim();
   const isGeminiConfigured = Boolean(geminiApiKey && geminiApiKey.length > 15);
@@ -786,7 +790,7 @@ export const MappyAssistant: FC<MappyAssistantProps> = ({
             contents: [{ role: 'user', parts: [{ text: promptText }] }],
             generationConfig: {
               temperature: 0.2,
-              maxOutputTokens: 1024,
+              maxOutputTokens: 1500,
               responseMimeType: 'application/json',
             },
           }),
@@ -805,7 +809,9 @@ export const MappyAssistant: FC<MappyAssistantProps> = ({
         if (
           res.status === 403 ||
           lastErrorMsg.toLowerCase().includes('api key not valid') ||
-          lastErrorMsg.toLowerCase().includes('permission_denied')
+          lastErrorMsg.toLowerCase().includes('permission_denied') ||
+          lastErrorMsg.toLowerCase().includes('suspended') ||
+          lastErrorMsg.toLowerCase().includes('expired')
         ) {
           break;
         }
@@ -1370,6 +1376,26 @@ Return ONLY a valid JSON object with these keys:
     };
   }, [handsFreeEnabled, singleShotListen]);
 
+  const handleClearSavedApiKey = () => {
+    setSavedKey('');
+    setTempKeyInput('');
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('MAPPY_GEMINI_API_KEY');
+    }
+    setShowKeyModal(false);
+    setLastApiError(null);
+    const hasEnv = Boolean(envKey && envKey.length > 15);
+    appendMessage(
+      'assistant',
+      hasEnv
+        ? 'Cleared browser key override; switched back to the environment Gemini API key.'
+        : 'Cleared custom API key; using smart local engine.',
+      true,
+      hasEnv ? 'gemini' : 'smart-local',
+      hasEnv ? 'Using configured environment key.' : 'Using local engine.'
+    );
+  };
+
   const handleSaveApiKey = (e: FormEvent) => {
     e.preventDefault();
     const cleaned = tempKeyInput.trim();
@@ -1383,14 +1409,21 @@ Return ONLY a valid JSON object with these keys:
     }
     setShowKeyModal(false);
     setLastApiError(null);
+    const active = Boolean(cleaned || (envKey && envKey.length > 15));
     appendMessage(
       'assistant',
       cleaned
         ? 'Gemini API key saved! Using active Gemini Flash models with dual Detailed Card + Voice Summarizer output.'
+        : active
+        ? 'Cleared browser override; using configured environment Gemini API key.'
         : 'Removed custom API key; using smart local engine.',
       true,
-      cleaned ? 'gemini' : 'smart-local',
-      cleaned ? 'Gemini API key connected!' : 'Using local engine.'
+      active ? 'gemini' : 'smart-local',
+      cleaned
+        ? 'Gemini API key connected!'
+        : active
+        ? 'Using configured environment key.'
+        : 'Using local engine.'
     );
   };
 
@@ -1546,7 +1579,7 @@ Return ONLY a valid JSON object with these keys:
               <button
                 type="button"
                 onClick={() => {
-                  setTempKeyInput(geminiApiKey);
+                  setTempKeyInput(savedKey);
                   setShowKeyModal((prev) => !prev);
                 }}
                 title="Configure Google AI Studio Gemini API Key"
@@ -1607,16 +1640,16 @@ Return ONLY a valid JSON object with these keys:
               }}
             >
               <div style={{ fontSize: '0.72rem', fontWeight: 700 }}>
-                🔑 PASTE GOOGLE AI STUDIO GEMINI API KEY (SAVED LOCALLY IN BROWSER):
+                🔑 PASTE NEW GEMINI API KEY {savedKey ? '(BROWSER OVERRIDE ACTIVE)' : '(OVERRIDES ENV KEY)'}:
               </div>
-              <div style={{ display: 'flex', gap: '0.4rem' }}>
+              <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
                 <input
                   type="password"
                   className="input-editorial"
                   placeholder="AIzaSy..."
                   value={tempKeyInput}
                   onChange={(e) => setTempKeyInput(e.target.value)}
-                  style={{ padding: '0.45rem 0.75rem', fontSize: '0.78rem' }}
+                  style={{ padding: '0.45rem 0.75rem', fontSize: '0.78rem', flex: 1, minWidth: '160px' }}
                 />
                 <button
                   type="submit"
@@ -1625,6 +1658,17 @@ Return ONLY a valid JSON object with these keys:
                 >
                   SAVE KEY
                 </button>
+                {savedKey && (
+                  <button
+                    type="button"
+                    onClick={handleClearSavedApiKey}
+                    className="btn-pill-secondary"
+                    style={{ padding: '0.45rem 0.75rem', fontSize: '0.68rem' }}
+                    title="Clear browser key override and fall back to environment variable"
+                  >
+                    USE ENV KEY
+                  </button>
+                )}
               </div>
             </form>
           )}
